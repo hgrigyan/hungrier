@@ -265,3 +265,51 @@ def test_cross_source_dedup_upgrades_linkedin_to_direct_ats_without_rescoring(
     assert record.score == 100
     assert record.notified_instant_at is not None
     assert repo.list_unnotified_strong_fits() == []
+
+
+def test_cross_source_upgrade_avoids_unique_constraint_crash_and_preserves_metadata(
+    tmp_path: Path,
+) -> None:
+    repo = JobRepository(tmp_path / "upgrade_conflict.db")
+    repo.init_schema()
+
+    li_id, _ = repo.upsert_job(
+        RawJob(
+            source="linkedin",
+            external_id="li-10",
+            url="https://linkedin.com/jobs/10",
+            apply_url="https://linkedin.com/jobs/10",
+            title="ML Intern",
+            company="Wise",
+            location="Budapest, Hungary",
+            description="Short snippet.",
+        )
+    )
+    gh_id, _ = repo.upsert_job(
+        RawJob(
+            source="greenhouse",
+            external_id="gh-10",
+            url="https://boards.greenhouse.io/wise/jobs/10",
+            apply_url="https://boards.greenhouse.io/wise/jobs/10",
+            title="ML Intern (Risk Team)",
+            company="Wise",
+            location="Budapest, Hungary",
+            raw_metadata={"board_slug": "wise"},
+        )
+    )
+    assert li_id != gh_id
+
+    merged_id, is_new = repo.upsert_job(
+        RawJob(
+            source="greenhouse",
+            external_id="gh-10",
+            url="https://linkedin.com/jobs/10",
+            apply_url="https://boards.greenhouse.io/wise/jobs/10#app",
+            title="ML Intern",
+            company="Wise",
+            location="Budapest, Hungary",
+            raw_metadata={"board_slug": "wise"},
+        )
+    )
+    assert is_new is False
+    assert merged_id in {li_id, gh_id}

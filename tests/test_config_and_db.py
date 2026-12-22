@@ -120,6 +120,107 @@ def test_repository_upsert_lifecycle_and_state(tmp_path: Path) -> None:
     assert fetched.user_status == JobStatus.APPLIED
     assert fetched.feedback_note == "Applied via Greenhouse"
 
+    repo.update_user_status(job_id, JobStatus.SAVED, feedback_note="")
+    cleared = repo.get_job(job_id)
+    assert cleared is not None
+    assert cleared.feedback_note == ""
+    assert repo.count_total_jobs() == 1
+
     assert repo.get_state("last_digest_date") is None
     repo.set_state("last_digest_date", "2026-12-22")
     assert repo.get_state("last_digest_date") == "2026-12-22"
+
+
+def test_upsert_recovers_description_too_short_and_prevents_empty_url_or_location_collisions(
+    tmp_path: Path,
+) -> None:
+    repo = JobRepository(tmp_path / "edge.db")
+    repo.init_schema()
+
+    empty_jd_id, _ = repo.upsert_job(
+        RawJob(
+            source="linkedin",
+            external_id="li-empty",
+            url="https://linkedin.com/jobs/1",
+            apply_url="https://linkedin.com/jobs/1",
+            title="Junior Software R&D Engineer",
+            company="TechnoLynx",
+            location="Budapest, Hungary",
+            description="",
+        )
+    )
+    repo.save_stage0(empty_jd_id, Stage0Result(passed=False, reason="description_too_short"))
+    assert repo.list_pending_stage0() == []
+
+    recovered_id, is_new = repo.upsert_job(
+        RawJob(
+            source="linkedin",
+            external_id="li-empty",
+            url="https://linkedin.com/jobs/1",
+            apply_url="https://linkedin.com/jobs/1",
+            title="Junior Software R&D Engineer",
+            company="TechnoLynx",
+            location="Budapest, Hungary",
+            description="Full description now fetched: Python, C++, Linux, and algorithms.",
+        )
+    )
+    assert recovered_id == empty_jd_id
+    assert is_new is False
+    assert [j.id for j in repo.list_pending_stage0()] == [empty_jd_id]
+
+    id_bp, _ = repo.upsert_job(
+        RawJob(
+            source="greenhouse",
+            external_id="gh-bp",
+            url="",
+            apply_url="https://boards.greenhouse.io/wise/1",
+            title="ML Intern",
+            company="Wise",
+            location="Budapest, Hungary",
+            raw_metadata={"board_slug": "wise"},
+        )
+    )
+    id_remote, is_new_remote = repo.upsert_job(
+        RawJob(
+            source="greenhouse",
+            external_id="gh-rem",
+            url="",
+            apply_url="https://boards.greenhouse.io/wise/2",
+            title="ML Intern",
+            company="Wise",
+            location="Remote - EMEA",
+            workplace_type="remote",
+            raw_metadata={"board_slug": "wise"},
+        )
+    )
+    assert is_new_remote is True
+    assert id_bp != id_remote
+    loaded = repo.get_job(id_bp)
+    assert loaded is not None
+    assert loaded.raw_metadata == {"board_slug": "wise"}
+
+
+def test_parse_failure_counter_stops_infinite_retry_loop(tmp_path: Path) -> None:
+    repo = JobRepository(tmp_path / "retry.db")
+    repo.init_schema()
+    jid, _ = repo.upsert_job(
+        RawJob(
+            source="greenhouse",
+            external_id="gh-bad",
+            url="https://example.com/bad",
+            apply_url="https://example.com/bad",
+            title="ML Intern",
+            company="Wise",
+            location="Budapest, Hungary",
+            description="Valid description long enough to pass Stage 0 checks cleanly.",
+        )
+    )
+    repo.save_stage0(jid, Stage0Result(passed=True))
+    repo.save_embedding(
+        jid, EmbeddingResult(max_pos_sim=0.7, max_neg_sim=0.2, margin=0.5, passed=True)
+    )
+    assert [j.id for j in repo.list_pending_scoring(max_parse_failures=2)] == [jid]
+    assert repo.increment_parse_failure(jid) == 1
+    assert [j.id for j in repo.list_pending_scoring(max_parse_failures=2)] == [jid]
+    assert repo.increment_parse_failure(jid) == 2
+    assert repo.list_pending_scoring(max_parse_failures=2) == []
