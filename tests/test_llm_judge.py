@@ -26,7 +26,7 @@ def _assessment(**overrides) -> LLMJobAssessment:
         "why_it_fits": ["Strong Python and PyTorch overlap"],
         "red_flags": [],
         "role_category": "ml_ai",
-        "hungarian_required": "none",
+        "blocked_language_required": "none",
         "seniority_fit": "intern_entry",
         "is_actual_programming": True,
         "work_auth_eligibility": "eligible",
@@ -138,7 +138,12 @@ def test_compute_rubric_score_exact_weighted_math() -> None:
 @pytest.mark.parametrize(
     ("overrides", "score", "expected_tier", "expect_override"),
     [
-        ({"hungarian_required": "mandatory"}, 97, JobTier.REJECT, True),
+        (
+            {"blocked_language_required": "mandatory"},
+            97,
+            JobTier.REJECT,
+            True,
+        ),
         ({"is_actual_programming": False}, 90, JobTier.REJECT, True),
         ({"seniority_fit": "too_senior"}, 85, JobTier.REJECT, True),
         ({"work_auth_eligibility": "ineligible"}, 85, JobTier.REJECT, True),
@@ -174,6 +179,34 @@ def test_build_judge_messages_contains_profile_rubric_and_truncated_jd() -> None
     assert "Hungarian" in messages[0]["content"]
     assert "Wise" in messages[1]["content"]
     assert len(messages[1]["content"]) < 1200
+
+
+def test_build_judge_messages_uses_configured_blocked_languages_for_forks() -> None:
+    german_profile = _profile().model_copy(
+        update={
+            "preferences": PreferencesConfig(
+                accepted_jd_languages=["en"],
+                blocked_mandatory_languages=["de", "French"],
+            )
+        }
+    )
+    messages = build_judge_messages(_job(), german_profile)
+    system = messages[0]["content"]
+    assert "German" in system
+    assert "French" in system
+    assert "Hungarian" not in system
+
+
+def test_assessment_accepts_legacy_hungarian_required_json() -> None:
+    legacy_json = (
+        '{"why_it_fits":["Fit"],"red_flags":[],"role_category":"ml_ai",'
+        '"hungarian_required":"mandatory","seniority_fit":"intern_entry",'
+        '"is_actual_programming":true,"work_auth_eligibility":"eligible",'
+        '"work_auth_note":"ok","skills_overlap":4,"seniority_fit_score":4,'
+        '"role_alignment":4,"practical_fit":4}'
+    )
+    parsed = LLMJobAssessment.model_validate_json(legacy_json)
+    assert parsed.blocked_language_required == "mandatory"
 
 
 def test_ollama_judge_calls_structured_chat_and_raises_on_connection_error() -> None:

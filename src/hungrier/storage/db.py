@@ -161,9 +161,16 @@ class JobRepository:
                 )
                 if should_upgrade_apply:
                     conn.execute(
-                        "UPDATE jobs SET source = ?, url = ?, apply_url = ?, description = ? "
-                        "WHERE id = ?",
-                        (job.source, job.url, job.apply_url, better_description, job_id),
+                        "UPDATE jobs SET source = ?, external_id = ?, url = ?, apply_url = ?, "
+                        "description = ? WHERE id = ?",
+                        (
+                            job.source,
+                            job.external_id,
+                            job.url,
+                            job.apply_url,
+                            better_description,
+                            job_id,
+                        ),
                     )
                 elif len(job.description) > len(existing["description"]):
                     conn.execute(

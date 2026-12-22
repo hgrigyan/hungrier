@@ -32,7 +32,7 @@ def _seed(repo: JobRepository) -> int:
                 why_it_fits=["Direct PyTorch and Python match"],
                 red_flags=[],
                 role_category="ml_ai",
-                hungarian_required="none",
+                blocked_language_required="none",
                 seniority_fit="intern_entry",
                 is_actual_programming=True,
                 work_auth_eligibility="eligible",

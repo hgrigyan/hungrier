@@ -86,7 +86,7 @@ def test_repository_upsert_lifecycle_and_state(tmp_path: Path) -> None:
         why_it_fits=["Python and PyTorch stack matches CV", "Explicitly open to BSc interns"],
         red_flags=[],
         role_category="ml_ai",
-        hungarian_required="none",
+        blocked_language_required="none",
         seniority_fit="intern_entry",
         is_actual_programming=True,
         work_auth_eligibility="eligible",

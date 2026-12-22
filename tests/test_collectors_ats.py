@@ -59,6 +59,7 @@ def test_html_to_clean_text_strips_tags_and_preserves_bullets() -> None:
         ("Remote - EMEA", "remote", True),
         ("Europe (Remote)", None, True),
         ("San Francisco, CA (Remote US)", "remote", False),
+        ("Budapest, Hungary; New York, United States", "hybrid", True),
         ("London, United Kingdom", "onsite", False),
         ("Remote - US Only", "remote", False),
     ],
@@ -226,7 +227,7 @@ def test_cross_source_dedup_upgrades_linkedin_to_direct_ats_without_rescoring(
         why_it_fits=["Strong PyTorch fit"],
         red_flags=[],
         role_category="ml_ai",
-        hungarian_required="none",
+        blocked_language_required="none",
         seniority_fit="intern_entry",
         is_actual_programming=True,
         work_auth_eligibility="eligible",
@@ -258,6 +259,7 @@ def test_cross_source_dedup_upgrades_linkedin_to_direct_ats_without_rescoring(
     record = repo.get_job(job_id)
     assert record is not None
     assert record.source == "greenhouse"
+    assert record.external_id == "gh-555"
     assert record.apply_url == "https://boards.greenhouse.io/wise/jobs/555#app"
     assert "Kafka" in record.description
     assert record.score == 100

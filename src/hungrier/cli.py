@@ -96,6 +96,40 @@ def collect_jobs(
     return len(raw_jobs), new_count
 
 
+def _deliver_evening_digest(
+    config: AppConfig,
+    repo: JobRepository,
+    today_str: str,
+    notifier: TelegramNotifier | None,
+) -> tuple[Path, int, bool]:
+    since_iso = repo.get_state("last_digest_at")
+    digest_jobs = repo.list_digest_candidates(since_iso=since_iso)
+    all_visible = repo.list_report_jobs_since(since_iso=since_iso)
+    counts = _tier_counts(all_visible)
+
+    reports_dir = config.resolved_reports_dir()
+    reports_dir.mkdir(parents=True, exist_ok=True)
+    report_path = reports_dir / f"hungrier_digest_{today_str}.html"
+    report_path.write_text(render_mobile_report(all_visible, today_str, counts), encoding="utf-8")
+
+    sent = False
+    if notifier is not None:
+        notifier.send_evening_digest(
+            digest_jobs=digest_jobs,
+            all_visible_jobs=all_visible,
+            report_date=today_str,
+            summary_counts=counts,
+        )
+        digested_strong_ids = [j.id for j in digest_jobs if j.tier == JobTier.STRONG_FIT]
+        if digested_strong_ids:
+            repo.mark_instant_notified(digested_strong_ids)
+        repo.set_state("last_digest_date", today_str)
+        repo.set_state("last_digest_at", datetime.now(UTC).isoformat())
+        sent = True
+
+    return report_path, len(all_visible), sent
+
+
 def run_cycle(
     config: AppConfig,
     repo: JobRepository,
@@ -137,28 +171,7 @@ def run_cycle(
             last_digest_date,
         )
     ):
-        since_iso = repo.get_state("last_digest_at")
-        digest_jobs = repo.list_digest_candidates(since_iso=since_iso)
-        all_visible = repo.list_report_jobs_since(since_iso=since_iso)
-        counts = _tier_counts(all_visible)
-
-        reports_dir = config.resolved_reports_dir()
-        reports_dir.mkdir(parents=True, exist_ok=True)
-        report_html = render_mobile_report(all_visible, today_str, counts)
-        (reports_dir / f"hungrier_digest_{today_str}.html").write_text(
-            report_html, encoding="utf-8"
-        )
-
-        if notifier is not None:
-            notifier.send_evening_digest(
-                digest_jobs=digest_jobs,
-                all_visible_jobs=all_visible,
-                report_date=today_str,
-                summary_counts=counts,
-            )
-            repo.set_state("last_digest_date", today_str)
-            repo.set_state("last_digest_at", datetime.now(UTC).isoformat())
-            summary.digest_sent = True
+        _, _, summary.digest_sent = _deliver_evening_digest(config, repo, today_str, notifier)
 
     repo.set_state("last_run_at", datetime.now(UTC).isoformat())
     return summary
@@ -304,31 +317,17 @@ def digest(
     repo = JobRepository(config.resolved_db_path())
     repo.init_schema()
 
-    today_str = datetime.now().strftime("%Y-%m-%d")
-    since_iso = repo.get_state("last_digest_at")
-    digest_jobs = repo.list_digest_candidates(since_iso=since_iso)
-    all_visible = repo.list_report_jobs_since(since_iso=since_iso)
-    counts = _tier_counts(all_visible)
-
-    reports_dir = config.resolved_reports_dir()
-    reports_dir.mkdir(parents=True, exist_ok=True)
-    report_path = reports_dir / f"hungrier_digest_{today_str}.html"
-    report_path.write_text(render_mobile_report(all_visible, today_str, counts), encoding="utf-8")
-    console.print(f"Saved report to {report_path} ({len(all_visible)} visible jobs).")
-
+    notifier = None
     if not dry_run:
         notifier = _build_notifier(config)
         if notifier is None:
             console.print("TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID missing in .env.")
             raise typer.Exit(code=1)
-        notifier.send_evening_digest(
-            digest_jobs=digest_jobs,
-            all_visible_jobs=all_visible,
-            report_date=today_str,
-            summary_counts=counts,
-        )
-        repo.set_state("last_digest_date", today_str)
-        repo.set_state("last_digest_at", datetime.now(UTC).isoformat())
+
+    today_str = datetime.now().strftime("%Y-%m-%d")
+    report_path, visible_count, sent = _deliver_evening_digest(config, repo, today_str, notifier)
+    console.print(f"Saved report to {report_path} ({visible_count} visible jobs).")
+    if sent:
         console.print("Evening digest sent to Telegram.")
 
 

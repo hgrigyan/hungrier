@@ -42,7 +42,7 @@ def _make_job(
             why_it_fits=["Python and PyTorch overlap"],
             red_flags=["40h/week schedule"],
             role_category="ml_ai",
-            hungarian_required="none",
+            blocked_language_required="none",
             seniority_fit="intern_entry",
             is_actual_programming=True,
             work_auth_eligibility="eligible",

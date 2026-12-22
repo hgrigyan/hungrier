@@ -18,6 +18,32 @@ class OllamaParseError(RuntimeError):
     pass
 
 
+_LANGUAGE_NAMES = {
+    "en": "English",
+    "hu": "Hungarian",
+    "de": "German",
+    "fr": "French",
+    "es": "Spanish",
+    "nl": "Dutch",
+    "pl": "Polish",
+    "it": "Italian",
+    "ru": "Russian",
+    "hy": "Armenian",
+}
+
+
+def _format_language_names(codes_or_names: list[str]) -> list[str]:
+    result: list[str] = []
+    for entry in codes_or_names:
+        cleaned = entry.strip()
+        if not cleaned:
+            continue
+        mapped = _LANGUAGE_NAMES.get(cleaned.lower(), cleaned)
+        if mapped not in result:
+            result.append(mapped)
+    return result
+
+
 def compute_rubric_score(assessment: LLMJobAssessment, weights: RubricWeights) -> int:
     weighted = sum(
         getattr(assessment, field) * weight for field, weight in weights.model_dump().items()
@@ -30,8 +56,8 @@ def assign_tier_with_guardrails(
     score: int,
     settings: ScoringSettings,
 ) -> tuple[JobTier, str | None]:
-    if assessment.hungarian_required == "mandatory":
-        return JobTier.REJECT, "Hard dealbreaker: Hungarian is mandatory"
+    if assessment.blocked_language_required == "mandatory":
+        return JobTier.REJECT, "Hard dealbreaker: Blocked mandatory language required"
     if not assessment.is_actual_programming:
         return JobTier.REJECT, "Hard dealbreaker: Not an actual programming job"
     if assessment.seniority_fit == "too_senior":
@@ -66,11 +92,23 @@ def build_judge_messages(
     dealbreakers = "\n".join(f"- {item}" for item in profile.preferences.hard_dealbreakers)
     onsite_cities = ", ".join(profile.preferences.accepted_onsite_cities)
     remote_countries = ", ".join(profile.preferences.accepted_remote_countries)
+    blocked_langs = _format_language_names(profile.preferences.blocked_mandatory_languages)
+    if blocked_langs:
+        blocked_text = ", ".join(blocked_langs)
+        blocked_lang_rule = (
+            f"2. blocked_language_required (blocked languages: {blocked_text}): 'mandatory' if "
+            f"fluent/native {blocked_text} is required for the job; 'nice_to_have' if optional or "
+            f"a bonus; 'none' otherwise.\n"
+        )
+    else:
+        blocked_lang_rule = (
+            "2. blocked_language_required: no blocked languages configured, always return 'none'.\n"
+        )
 
     system_prompt = (
         "You are a strict, realistic technical recruiting evaluator scoring job fit for a "
-        "candidate. Job descriptions may be in English, Russian, Armenian, or Hungarian; "
-        "always write your JSON values in English.\n\n"
+        "candidate. Job descriptions may be in any language; always write your JSON values in "
+        "English.\n\n"
         f"CANDIDATE PROFILE:\n"
         f"- Summary: {profile.identity.summary}\n"
         f"- Location: {profile.identity.location}\n"
@@ -87,9 +125,7 @@ def build_judge_messages(
         "1. Write 1-3 concrete, JD-grounded bullets in why_it_fits and list any concerns in "
         "red_flags (such as 40h/week schedule, 1-2 yrs preferred, or language caveats) BEFORE "
         "assigning scores.\n"
-        "2. hungarian_required: 'mandatory' if fluent/native Hungarian is required or the job "
-        "clearly requires Hungarian workplace fluency; 'nice_to_have' if optional/bonus; "
-        "'none' otherwise.\n"
+        f"{blocked_lang_rule}"
         "3. is_actual_programming: true only if the role involves software engineering, ML/AI, "
         "data engineering/science coding, DevOps/infra scripting, or test automation; false for "
         "Excel-only, MS Office, manual support, HR, recruiting, sales, or marketing.\n"
@@ -110,7 +146,7 @@ def build_judge_messages(
         "- role_alignment: 5=ML/AI/Data/Backend engineering, 4=SWE/DevOps/Cloud/SDET, "
         "2=light scripting tech role, 0=non-coding/Excel/HR/sales.\n"
         "- practical_fit: 5=clean city or remote country + language match, "
-        "3=minor friction (e.g. Hungarian nice-to-have or 40h/wk), 1=ambiguous remote, 0=blocked."
+        "3=minor friction (e.g. optional local language or 40h/wk), 1=ambiguous remote, 0=blocked."
     )
 
     truncated_jd = job.description.strip()[:max_jd_chars]
