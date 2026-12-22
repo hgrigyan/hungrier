@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import getpass
+import os
 import shutil
 import subprocess
 import tempfile
@@ -27,6 +29,14 @@ def _ps_single_quote(value: str) -> str:
     return "'" + value.replace("'", "''") + "'"
 
 
+def _current_windows_user() -> str:
+    domain = os.environ.get("USERDOMAIN", "").strip()
+    username = os.environ.get("USERNAME", "").strip() or getpass.getuser()
+    if domain and username:
+        return f"{domain}\\{username}"
+    return username
+
+
 def _write_hidden_ps_vbs(
     project_dir: Path,
     uv_executable: str,
@@ -34,6 +44,7 @@ def _write_hidden_ps_vbs(
     vbs_name: str,
     log_name: str,
     hungrier_subcommand: str,
+    wait: bool = False,
 ) -> Path:
     data_dir = project_dir / "data"
     data_dir.mkdir(parents=True, exist_ok=True)
@@ -54,8 +65,9 @@ def _write_hidden_ps_vbs(
     vbs_path = data_dir / vbs_name
     escaped_ps1 = str(ps1_path).replace('"', '""')
     ps_cmd = f'powershell.exe -NoProfile -ExecutionPolicy Bypass -File ""{escaped_ps1}""'
+    wait_flag = "True" if wait else "False"
     vbs_path.write_text(
-        f'Set shell = CreateObject("WScript.Shell")\nshell.Run "{ps_cmd}", 0, False\n',
+        f'Set shell = CreateObject("WScript.Shell")\nshell.Run "{ps_cmd}", 0, {wait_flag}\n',
         encoding="utf-8",
     )
     return vbs_path
@@ -69,6 +81,7 @@ def write_hidden_runner_script(project_dir: Path, uv_executable: str) -> Path:
         vbs_name="run_hidden.vbs",
         log_name="hourly.log",
         hungrier_subcommand="run",
+        wait=False,
     )
 
 
@@ -80,6 +93,7 @@ def write_hidden_bot_script(project_dir: Path, uv_executable: str) -> Path:
         vbs_name="run_bot_hidden.vbs",
         log_name="bot.log",
         hungrier_subcommand="bot",
+        wait=True,
     )
 
 
@@ -119,14 +133,20 @@ def build_task_scheduler_xml(runner_script: Path, project_dir: Path) -> str:
 """
 
 
-def build_bot_task_xml(runner_script: Path, project_dir: Path) -> str:
+def build_bot_task_xml(
+    runner_script: Path,
+    project_dir: Path,
+    user_id: str | None = None,
+) -> str:
     escaped_script = escape(str(runner_script))
     escaped_dir = escape(str(project_dir))
+    resolved_user = user_id if user_id is not None else _current_windows_user()
+    user_block = f"\n      <UserId>{escape(resolved_user)}</UserId>" if resolved_user else ""
     return f"""<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <Triggers>
     <LogonTrigger>
-      <Enabled>true</Enabled>
+      <Enabled>true</Enabled>{user_block}
     </LogonTrigger>
   </Triggers>
   <Settings>
