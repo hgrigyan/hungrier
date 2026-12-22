@@ -184,16 +184,16 @@ def test_build_judge_messages_contains_profile_rubric_and_truncated_jd() -> None
 def test_build_judge_messages_uses_configured_blocked_languages_for_forks() -> None:
     german_profile = _profile().model_copy(
         update={
+            "languages": [LanguageEntry(name="English", level="C1")],
             "preferences": PreferencesConfig(
                 accepted_jd_languages=["en"],
                 blocked_mandatory_languages=["de", "French"],
-            )
+            ),
         }
     )
     messages = build_judge_messages(_job(), german_profile)
     system = messages[0]["content"]
-    assert "German" in system
-    assert "French" in system
+    assert "blocked languages: German, French" in system
     assert "Hungarian" not in system
 
 

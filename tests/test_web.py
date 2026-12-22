@@ -113,7 +113,7 @@ def test_dashboard_lan_mode_requires_token(tmp_path: Path) -> None:
 
 
 def test_cli_serve_refuses_lan_without_dashboard_token(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.delenv("DASHBOARD_TOKEN", raising=False)
+    monkeypatch.setenv("DASHBOARD_TOKEN", "")
     repo_config = Path(__file__).resolve().parents[1] / "config"
     runner = CliRunner()
     result = runner.invoke(
