@@ -200,6 +200,50 @@ def test_pipeline_leaves_jobs_pending_when_ollama_unavailable(tmp_path: Path) ->
     assert repo.get_job(intern_id).tier is None
 
 
+def test_pipeline_skips_malformed_llm_response_and_continues_batch(tmp_path: Path) -> None:
+    from hungrier.scoring.llm_judge import OllamaParseError
+
+    repo = JobRepository(tmp_path / "malformed.db")
+    repo.init_schema()
+    bad_id = _seed_job(repo, "bad-1", "ML Intern Broken")
+    good_id = _seed_job(repo, "good-2", "ML Intern Good")
+
+    class _PassEmbedder:
+        def score_jobs(self, jobs: list[JobRecord]):
+            return [
+                (
+                    j.id,
+                    EmbeddingResult(max_pos_sim=0.7, max_neg_sim=0.3, margin=0.4, passed=True),
+                )
+                for j in jobs
+            ]
+
+        def release_memory(self) -> None:
+            pass
+
+    class _FlakyJudge:
+        def evaluate(self, job: JobRecord) -> JobEvaluation:
+            if job.id == bad_id:
+                raise OllamaParseError("Truncated JSON")
+            return _strong_eval()
+
+    pipeline = ScoringPipeline(
+        repo=repo,
+        profile=_profile(),
+        settings=ScoringSettings(),
+        embedder=_PassEmbedder(),
+        judge=_FlakyJudge(),
+        power_fn=lambda: True,
+    )
+    summary = pipeline.run()
+
+    assert summary.ollama_unavailable is False
+    assert summary.stage2_scored == 1
+    assert summary.strong_fits == 1
+    assert repo.get_job(bad_id).tier is None
+    assert repo.get_job(good_id).tier == JobTier.STRONG_FIT
+
+
 def test_force_llm_overrides_battery_check(tmp_path: Path) -> None:
     repo = JobRepository(tmp_path / "force.db")
     repo.init_schema()

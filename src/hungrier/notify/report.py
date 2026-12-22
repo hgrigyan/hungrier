@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import html
 
-from hungrier.models import JobRecord, JobTier
+from hungrier.models import JobRecord, JobTier, safe_http_url
 
 _TIER_LABELS = {
     JobTier.STRONG_FIT: ("strong_fit", "Strong Fit"),
@@ -20,7 +20,7 @@ def _render_card(job: JobRecord) -> str:
     company = html.escape(job.company)
     location = html.escape(job.location or "Unspecified")
     source = html.escape(job.source)
-    apply_url = html.escape(job.apply_url, quote=True)
+    apply_url = html.escape(safe_http_url(job.apply_url), quote=True)
     score_text = f"{job.score}%" if job.score is not None else "N/A"
     status_badge = html.escape(job.user_status.value)
 

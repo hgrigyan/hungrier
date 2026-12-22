@@ -4,12 +4,17 @@ from typing import Any
 
 import httpx
 from ollama import Client as OllamaClient
+from pydantic import ValidationError
 
 from hungrier.config import ProfileConfig, RubricWeights, ScoringSettings
 from hungrier.models import JobEvaluation, JobRecord, JobTier, LLMJobAssessment
 
 
 class OllamaUnavailableError(RuntimeError):
+    pass
+
+
+class OllamaParseError(RuntimeError):
     pass
 
 
@@ -165,7 +170,10 @@ class OllamaJudge:
         except Exception as exc:
             raise OllamaUnavailableError(f"Ollama evaluation failed: {exc}") from exc
 
-        assessment = LLMJobAssessment.model_validate_json(content)
+        try:
+            assessment = LLMJobAssessment.model_validate_json(content)
+        except ValidationError as exc:
+            raise OllamaParseError(f"Malformed Ollama JSON for job {job.id}: {exc}") from exc
         score = compute_rubric_score(assessment, self.settings.rubric_weights)
         tier, override_reason = assign_tier_with_guardrails(assessment, score, self.settings)
         return JobEvaluation(

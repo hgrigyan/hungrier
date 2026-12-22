@@ -129,9 +129,22 @@ async function apiFetch(url, options = {}) {
 }
 
 function esc(value) {
-  const div = document.createElement("div");
-  div.textContent = value ?? "";
-  return div.innerHTML;
+  return String(value ?? "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
+function safeUrl(value) {
+  try {
+    const parsed = new URL(String(value || ""));
+    if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+      return esc(parsed.href);
+    }
+  } catch (e) {}
+  return "#";
 }
 
 async function loadHealth() {
@@ -214,7 +227,7 @@ async function selectJob(id) {
       <div class="muted">${esc(j.company)} | ${esc(j.location)} | ${esc(j.source)} | Score: ${j.score !== null ? j.score + "%" : "N/A"}</div>
       ${embHtml}
       <div class="actions">
-        <a class="apply" href="${esc(j.apply_url)}" target="_blank" rel="noopener">Open Application</a>
+        <a class="apply" href="${safeUrl(j.apply_url)}" target="_blank" rel="noopener">Open Application</a>
         <button onclick="setStatus(${j.id}, 'applied')">Applied</button>
         <button onclick="setStatus(${j.id}, 'saved')">Saved</button>
         <button onclick="setStatus(${j.id}, 'skipped')">Skip</button>

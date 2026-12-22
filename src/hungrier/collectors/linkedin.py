@@ -39,6 +39,14 @@ def compute_catchup_hours(
     return max(overlap_hours, min(computed, max_hours))
 
 
+def _clean_bool(value: Any) -> bool:
+    if value is None or pd.isna(value):
+        return False
+    if isinstance(value, str):
+        return value.strip().lower() in {"true", "1", "yes"}
+    return bool(value)
+
+
 def _clean_str(value: Any) -> str:
     if value is None or (isinstance(value, float) and math.isnan(value)):
         return ""
@@ -135,7 +143,7 @@ class LinkedInCollector:
 
                 location = _clean_str(record.get("location")) or query.location
                 description = _clean_str(record.get("description"))
-                record_is_remote = bool(record.get("is_remote")) or (
+                record_is_remote = _clean_bool(record.get("is_remote")) or (
                     "remote" in location.lower() or "remote" in title.lower()
                 )
                 workplace_type = "remote" if record_is_remote else None

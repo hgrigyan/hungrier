@@ -139,6 +139,57 @@ def test_linkedin_collector_rejects_yerevan_onsite_even_on_remote_query(tmp_path
     assert [j.external_id for j in jobs] == ["am-2"]
 
 
+def test_linkedin_collector_treats_nan_is_remote_as_false(tmp_path: Path) -> None:
+    repo = JobRepository(tmp_path / "li_nan.db")
+    repo.init_schema()
+
+    def fake_scrape(**kwargs):
+        return pd.DataFrame(
+            [
+                {
+                    "id": "am-nan",
+                    "job_url": "https://www.linkedin.com/jobs/view/12",
+                    "title": "Python Intern",
+                    "company": "ArmTech",
+                    "location": "Yerevan, Armenia",
+                    "is_remote": float("nan"),
+                    "description": "On-site Yerevan internship with missing is_remote flag.",
+                },
+                {
+                    "id": "hu-na",
+                    "job_url": "https://www.linkedin.com/jobs/view/13",
+                    "title": "Backend Intern",
+                    "company": "DebrecenCo",
+                    "location": "Debrecen, Hungary",
+                    "is_remote": pd.NA,
+                    "description": "On-site Debrecen role.",
+                },
+            ]
+        )
+
+    source_cfg = LinkedInSourceConfig(
+        min_delay_seconds=0.0,
+        max_delay_seconds=0.0,
+        queries=[
+            LinkedInQueryConfig(
+                search_term="python intern",
+                location="Armenia",
+                results_wanted=5,
+                is_remote=False,
+            )
+        ],
+    )
+    collector = LinkedInCollector(
+        config=source_cfg,
+        preferences=_prefs(),
+        repo=repo,
+        scrape_fn=fake_scrape,
+        sleep_fn=lambda _: None,
+    )
+    jobs, _ = collector.collect()
+    assert jobs == []
+
+
 def test_linkedin_collector_all_429_does_not_advance_last_ok_timestamp(tmp_path: Path) -> None:
     repo = JobRepository(tmp_path / "li_fail.db")
     repo.init_schema()
