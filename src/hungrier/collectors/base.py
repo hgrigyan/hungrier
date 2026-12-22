@@ -51,13 +51,13 @@ def is_location_in_scope(
     loc_lower = (location or "").lower().strip()
     wp_lower = (workplace_type or "").lower().strip()
 
-    for pattern in _US_ONLY_PATTERNS:
-        if re.search(pattern, loc_lower):
-            return False, "us_only"
-
     for city in preferences.accepted_onsite_cities:
         if _contains_token(loc_lower, city):
             return True, f"accepted_city:{city.lower()}"
+
+    for pattern in _US_ONLY_PATTERNS:
+        if re.search(pattern, loc_lower):
+            return False, "us_only"
 
     is_remote = wp_lower == "remote" or "remote" in loc_lower
     if not is_remote:

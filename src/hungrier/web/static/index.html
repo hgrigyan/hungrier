@@ -212,7 +212,7 @@ async function selectJob(id) {
             Role: ${a.role_alignment}/5 | Practical: ${a.practical_fit}/5
           </div>
           <div class="muted">
-            Hungarian: ${esc(a.hungarian_required)} | Seniority: ${esc(a.seniority_fit)} |
+            Blocked lang: ${esc(a.blocked_language_required)} | Seniority: ${esc(a.seniority_fit)} |
             Work auth: ${esc(a.work_auth_eligibility)} (${esc(a.work_auth_note)})
           </div>
           ${j.guardrail_override ? `<div class="muted">Override: ${esc(j.guardrail_override)}</div>` : ""}

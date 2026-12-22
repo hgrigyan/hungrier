@@ -5,7 +5,7 @@ from enum import StrEnum
 from typing import Any, Literal
 from urllib.parse import urlparse
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 def safe_http_url(url: str) -> str:
@@ -65,7 +65,7 @@ class LLMJobAssessment(BaseModel):
     why_it_fits: list[str] = Field(default_factory=list)
     red_flags: list[str] = Field(default_factory=list)
     role_category: Literal["ml_ai", "data", "swe", "devops", "other"]
-    hungarian_required: Literal["none", "nice_to_have", "mandatory"]
+    blocked_language_required: Literal["none", "nice_to_have", "mandatory"]
     seniority_fit: Literal["intern_entry", "stretch_junior", "too_senior"]
     is_actual_programming: bool
     work_auth_eligibility: Literal["eligible", "ambiguous", "ineligible"]
@@ -74,6 +74,19 @@ class LLMJobAssessment(BaseModel):
     seniority_fit_score: int = Field(ge=0, le=5)
     role_alignment: int = Field(ge=0, le=5)
     practical_fit: int = Field(ge=0, le=5)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _migrate_legacy_language_field(cls, data: Any) -> Any:
+        if (
+            isinstance(data, dict)
+            and "blocked_language_required" not in data
+            and "hungarian_required" in data
+        ):
+            copied = dict(data)
+            copied["blocked_language_required"] = copied.pop("hungarian_required")
+            return copied
+        return data
 
 
 class JobEvaluation(BaseModel):
