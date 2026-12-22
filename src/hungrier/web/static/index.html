@@ -93,7 +93,7 @@
     <option value="skipped">Skipped</option>
     <option value="bad_match">Bad Match</option>
   </select>
-  <input id="searchInput" type="search" placeholder="Search title, company, city" oninput="loadJobs()">
+  <input id="searchInput" type="search" placeholder="Search title, company, city" oninput="scheduleLoadJobs()">
   <button onclick="loadAll()">Refresh</button>
 </div>
 
@@ -104,10 +104,16 @@
 
 <script>
 let selectedId = null;
+let searchTimer = null;
+let jobsAbort = null;
 
-function authHeaders() {
+function authHeaders(extra = {}) {
   const token = localStorage.getItem("hungrier_token") || "";
-  return token ? { "X-Dashboard-Token": token } : {};
+  const base = { "X-Requested-With": "hungrier", ...extra };
+  if (token) {
+    base["X-Dashboard-Token"] = token;
+  }
+  return base;
 }
 
 function promptToken() {
@@ -119,13 +125,21 @@ function promptToken() {
 }
 
 async function apiFetch(url, options = {}) {
-  const headers = { ...authHeaders(), ...(options.headers || {}) };
+  const headers = authHeaders(options.headers || {});
   const resp = await fetch(url, { ...options, headers });
   if (resp.status === 401) {
     document.getElementById("health").textContent = "Token required. Click 'Set Token'.";
     throw new Error("Unauthorized");
   }
+  if (!resp.ok) {
+    throw new Error(`HTTP ${resp.status}`);
+  }
   return resp.json();
+}
+
+function scheduleLoadJobs() {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(loadJobs, 200);
 }
 
 function esc(value) {
@@ -167,8 +181,13 @@ async function loadJobs() {
   if (status) params.set("status", status);
   if (search) params.set("search", search);
 
+  if (jobsAbort) {
+    jobsAbort.abort();
+  }
+  jobsAbort = new AbortController();
+
   try {
-    const jobs = await apiFetch(`/api/jobs?${params.toString()}`);
+    const jobs = await apiFetch(`/api/jobs?${params.toString()}`, { signal: jobsAbort.signal });
     const container = document.getElementById("jobList");
     if (!jobs.length) {
       container.innerHTML = "<p class='muted' style='padding:16px;'>No jobs match current filters.</p>";
@@ -244,7 +263,8 @@ async function selectJob(id) {
 }
 
 async function setStatus(id, status) {
-  const note = document.getElementById("noteInput")?.value || null;
+  const noteInput = document.getElementById("noteInput");
+  const note = noteInput ? noteInput.value : "";
   await apiFetch(`/api/jobs/${id}/status`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },

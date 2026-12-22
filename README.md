@@ -34,6 +34,10 @@ No external AI API keys. No logged-in LinkedIn automation. No auto-submit.
    uv run hungrier run --dry-run
    ```
 
+## Dashboard remote access
+
+`hungrier serve` binds to `127.0.0.1:8765` by default. For phone access over home Wi-Fi, set `DASHBOARD_TOKEN` in `.env` and run `uv run hungrier serve --lan`. For encrypted access on 4G/outside home, connect your laptop and phone with Tailscale and pass `--host <your-tailscale-ip>`.
+
 ## Architecture
 
 Each subsystem lives in its own package under `src/hungrier/` (`collectors`, `scoring`, `storage`, `notify`, `runtime`, `web`) and communicates through typed models in `models.py` and `config.py`. Future modules such as per-job resume tailoring can read the same `ProfileConfig`, `JobRecord`, and `JobEvaluation` models without refactoring existing code.

@@ -8,6 +8,7 @@ _TIER_LABELS = {
     JobTier.STRONG_FIT: ("strong_fit", "Strong Fit"),
     JobTier.WORTH_A_SHOT: ("worth_a_shot", "Worth a Shot"),
     JobTier.BORDERLINE: ("borderline", "Borderline"),
+    JobTier.REJECT: ("reject", "Rejected"),
 }
 
 
@@ -27,17 +28,25 @@ def _render_card(job: JobRecord) -> str:
     why_items = ""
     flags_items = ""
     work_auth = ""
+    override_html = ""
     if job.assessment is not None:
         if job.assessment.why_it_fits:
             lis = "".join(f"<li>{html.escape(item)}</li>" for item in job.assessment.why_it_fits)
             why_items = f"<div class='block'><strong>Why it fits:</strong><ul>{lis}</ul></div>"
         if job.assessment.red_flags:
             lis = "".join(f"<li>{html.escape(item)}</li>" for item in job.assessment.red_flags)
-            flags_items = f"<div class='block flags'><strong>Notes:</strong><ul>{lis}</ul></div>"
+            flags_items = (
+                f"<div class='block flags'><strong>Red Flags:</strong><ul>{lis}</ul></div>"
+            )
         if job.assessment.work_auth_note:
             work_auth = (
-                f"<p class='meta'>Work auth: {html.escape(job.assessment.work_auth_note)}</p>"
+                f"<p class='meta'>Work auth ({html.escape(job.assessment.work_auth_eligibility)}): "
+                f"{html.escape(job.assessment.work_auth_note)}</p>"
             )
+    if job.guardrail_override:
+        override_html = (
+            f"<p class='meta flags'>Guardrail: {html.escape(job.guardrail_override)}</p>"
+        )
 
     return (
         f"<article class='card' data-tier='{tier_key}'>"
@@ -47,7 +56,7 @@ def _render_card(job: JobRecord) -> str:
         f"</div>"
         f"<h2>{title}</h2>"
         f"<p class='meta'>{company} | {location}</p>"
-        f"{work_auth}{why_items}{flags_items}"
+        f"{work_auth}{override_html}{why_items}{flags_items}"
         f"<a class='apply-btn' href='{apply_url}' target='_blank' rel='noopener'>"
         f"Open Application</a>"
         f"</article>"

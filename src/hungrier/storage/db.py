@@ -3,8 +3,12 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+import unicodedata
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from hungrier.models import (
     DIRECT_ATS_SOURCES,
@@ -17,6 +21,8 @@ from hungrier.models import (
     RawJob,
     Stage0Result,
 )
+
+MIN_RECOVERABLE_DESC_CHARS = 40
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS jobs (
@@ -40,6 +46,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     embedding_neg_sim REAL,
     embedding_margin REAL,
     embedding_passed INTEGER,
+    parse_fail_count INTEGER NOT NULL DEFAULT 0,
     score INTEGER,
     tier TEXT,
     guardrail_override TEXT,
@@ -61,42 +68,64 @@ CREATE TABLE IF NOT EXISTS app_state (
     value TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
-
-CREATE TABLE IF NOT EXISTS runs (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    started_at TEXT NOT NULL,
-    finished_at TEXT,
-    summary_json TEXT
-);
 """
+
+_UNSET: Any = object()
 
 
 def _utc_now_iso() -> str:
     return datetime.now(UTC).isoformat()
 
 
-def normalize_dedup_key(company: str, title: str) -> str:
-    def clean(value: str) -> str:
-        lowered = value.lower().strip()
-        return re.sub(r"[^a-z0-9\u0400-\u04ff\u0530-\u058f]+", " ", lowered).strip()
+def _normalize_text(value: str) -> str:
+    decomposed = unicodedata.normalize("NFKD", value)
+    without_marks = "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+    lowered = without_marks.lower().strip()
+    return re.sub(r"[^a-z0-9\u0400-\u04ff\u0530-\u058f]+", " ", lowered).strip()
 
-    return f"{clean(company)}::{clean(title)}"
+
+def _location_bucket(location: str, workplace_type: str | None) -> str:
+    norm_loc = _normalize_text(location)
+    if (workplace_type or "").lower() == "remote" or "remote" in norm_loc:
+        return "remote"
+    first_part = _normalize_text(location.split(",")[0].split(";")[0]) if location else ""
+    return first_part or "unspecified"
+
+
+def normalize_dedup_key(
+    company: str, title: str, location: str = "", workplace_type: str | None = None
+) -> str:
+    return (
+        f"{_normalize_text(company)}::{_normalize_text(title)}"
+        f"::{_location_bucket(location, workplace_type)}"
+    )
 
 
 class JobRepository:
     def __init__(self, db_path: Path) -> None:
         self.db_path = db_path
 
-    def _connect(self) -> sqlite3.Connection:
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        conn = sqlite3.connect(self.db_path)
+        conn = sqlite3.connect(self.db_path, timeout=30.0)
         conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL;")
-        return conn
+        conn.execute("PRAGMA busy_timeout=5000;")
+        try:
+            with conn:
+                yield conn
+        finally:
+            conn.close()
 
     def init_schema(self) -> None:
         with self._connect() as conn:
+            conn.execute("PRAGMA journal_mode=WAL;")
             conn.executescript(SCHEMA_SQL)
+            columns = {row["name"] for row in conn.execute("PRAGMA table_info(jobs)").fetchall()}
+            if "parse_fail_count" not in columns:
+                conn.execute(
+                    "ALTER TABLE jobs ADD COLUMN parse_fail_count INTEGER NOT NULL DEFAULT 0"
+                )
 
     def _row_to_record(self, row: sqlite3.Row) -> JobRecord:
         assessment = (
@@ -104,6 +133,14 @@ class JobRepository:
             if row["assessment_json"]
             else None
         )
+        raw_meta: dict[str, Any] = {}
+        if row["raw_metadata_json"]:
+            try:
+                parsed = json.loads(row["raw_metadata_json"])
+                if isinstance(parsed, dict):
+                    raw_meta = parsed
+            except json.JSONDecodeError:
+                raw_meta = {}
         return JobRecord(
             id=row["id"],
             source=row["source"],
@@ -117,6 +154,7 @@ class JobRepository:
             workplace_type=row["workplace_type"],
             description=row["description"],
             posted_at=row["posted_at"],
+            raw_metadata=raw_meta,
             first_seen_at=row["first_seen_at"],
             stage0_passed=None if row["stage0_passed"] is None else bool(row["stage0_passed"]),
             stage0_reason=row["stage0_reason"],
@@ -126,6 +164,7 @@ class JobRepository:
             embedding_passed=(
                 None if row["embedding_passed"] is None else bool(row["embedding_passed"])
             ),
+            parse_fail_count=int(row["parse_fail_count"] or 0),
             score=row["score"],
             tier=JobTier(row["tier"]) if row["tier"] else None,
             guardrail_override=row["guardrail_override"],
@@ -137,16 +176,39 @@ class JobRepository:
         )
 
     def upsert_job(self, job: RawJob) -> tuple[int, bool]:
-        dedup_key = job.dedup_key or normalize_dedup_key(job.company, job.title)
+        dedup_key = job.dedup_key or normalize_dedup_key(
+            job.company,
+            job.title,
+            job.location,
+            job.workplace_type,
+        )
         posted_iso = job.posted_at.isoformat() if job.posted_at else None
+        meta_json = json.dumps(job.raw_metadata, default=str)
 
         with self._connect() as conn:
-            existing = conn.execute(
-                "SELECT id, source, apply_url, description FROM jobs "
-                "WHERE (source = ? AND external_id = ?) OR url = ? OR dedup_key = ? "
-                "ORDER BY id ASC LIMIT 1",
-                (job.source, job.external_id, job.url, dedup_key),
+            exact = conn.execute(
+                "SELECT id, source, external_id, apply_url, description, stage0_reason, "
+                "location, workplace_type, posted_at, raw_metadata_json FROM jobs "
+                "WHERE source = ? AND external_id = ? LIMIT 1",
+                (job.source, job.external_id),
             ).fetchone()
+
+            existing = exact
+            if existing is None and job.url.strip():
+                existing = conn.execute(
+                    "SELECT id, source, external_id, apply_url, description, stage0_reason, "
+                    "location, workplace_type, posted_at, raw_metadata_json FROM jobs "
+                    "WHERE url = ? ORDER BY id ASC LIMIT 1",
+                    (job.url,),
+                ).fetchone()
+
+            if existing is None:
+                existing = conn.execute(
+                    "SELECT id, source, external_id, apply_url, description, stage0_reason, "
+                    "location, workplace_type, posted_at, raw_metadata_json FROM jobs "
+                    "WHERE dedup_key = ? ORDER BY id ASC LIMIT 1",
+                    (dedup_key,),
+                ).fetchone()
 
             if existing is not None:
                 job_id = int(existing["id"])
@@ -159,23 +221,61 @@ class JobRepository:
                     if len(job.description) > len(existing["description"])
                     else existing["description"]
                 )
+                should_reset_stage0 = (
+                    existing["stage0_reason"] == "description_too_short"
+                    and len(better_description.strip()) >= MIN_RECOVERABLE_DESC_CHARS
+                )
+
                 if should_upgrade_apply:
+                    conflict = conn.execute(
+                        "SELECT id FROM jobs WHERE source = ? AND external_id = ? AND id != ?",
+                        (job.source, job.external_id, job_id),
+                    ).fetchone()
+                    new_source = existing["source"] if conflict else job.source
+                    new_ext_id = existing["external_id"] if conflict else job.external_id
                     conn.execute(
-                        "UPDATE jobs SET source = ?, external_id = ?, url = ?, apply_url = ?, "
-                        "description = ? WHERE id = ?",
+                        """
+                        UPDATE jobs
+                        SET source = ?, external_id = ?, url = ?, apply_url = ?,
+                            location = COALESCE(NULLIF(?, ''), location),
+                            workplace_type = COALESCE(?, workplace_type),
+                            posted_at = COALESCE(?, posted_at),
+                            raw_metadata_json = ?,
+                            description = ?,
+                            stage0_passed = CASE WHEN ? THEN NULL ELSE stage0_passed END,
+                            stage0_reason = CASE WHEN ? THEN NULL ELSE stage0_reason END
+                        WHERE id = ?
+                        """,
                         (
-                            job.source,
-                            job.external_id,
-                            job.url,
+                            new_source,
+                            new_ext_id,
+                            job.url or existing["apply_url"],
                             job.apply_url,
+                            job.location,
+                            job.workplace_type,
+                            posted_iso,
+                            meta_json if job.raw_metadata else existing["raw_metadata_json"],
                             better_description,
+                            int(should_reset_stage0),
+                            int(should_reset_stage0),
                             job_id,
                         ),
                     )
-                elif len(job.description) > len(existing["description"]):
+                elif len(job.description) > len(existing["description"]) or should_reset_stage0:
                     conn.execute(
-                        "UPDATE jobs SET description = ? WHERE id = ?",
-                        (better_description, job_id),
+                        """
+                        UPDATE jobs
+                        SET description = ?,
+                            stage0_passed = CASE WHEN ? THEN NULL ELSE stage0_passed END,
+                            stage0_reason = CASE WHEN ? THEN NULL ELSE stage0_reason END
+                        WHERE id = ?
+                        """,
+                        (
+                            better_description,
+                            int(should_reset_stage0),
+                            int(should_reset_stage0),
+                            job_id,
+                        ),
                     )
                 return job_id, False
 
@@ -199,7 +299,7 @@ class JobRepository:
                     job.workplace_type,
                     job.description,
                     posted_iso,
-                    json.dumps(job.raw_metadata, default=str),
+                    meta_json,
                     _utc_now_iso(),
                 ),
             )
@@ -210,6 +310,11 @@ class JobRepository:
             row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
         return self._row_to_record(row) if row else None
 
+    def count_total_jobs(self) -> int:
+        with self._connect() as conn:
+            row = conn.execute("SELECT COUNT(*) AS cnt FROM jobs").fetchone()
+        return int(row["cnt"]) if row else 0
+
     def list_pending_stage0(self) -> list[JobRecord]:
         with self._connect() as conn:
             rows = conn.execute(
@@ -217,7 +322,7 @@ class JobRepository:
             ).fetchall()
         return [self._row_to_record(row) for row in rows]
 
-    def list_pending_scoring(self) -> list[JobRecord]:
+    def list_pending_scoring(self, max_parse_failures: int = 2) -> list[JobRecord]:
         with self._connect() as conn:
             rows = conn.execute(
                 """
@@ -225,10 +330,24 @@ class JobRepository:
                 WHERE stage0_passed = 1
                   AND (embedding_passed IS NULL OR embedding_passed = 1)
                   AND tier IS NULL
+                  AND parse_fail_count < ?
                 ORDER BY id ASC
-                """
+                """,
+                (max_parse_failures,),
             ).fetchall()
         return [self._row_to_record(row) for row in rows]
+
+    def increment_parse_failure(self, job_id: int) -> int:
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE jobs SET parse_fail_count = parse_fail_count + 1 WHERE id = ?",
+                (job_id,),
+            )
+            row = conn.execute(
+                "SELECT parse_fail_count FROM jobs WHERE id = ?",
+                (job_id,),
+            ).fetchone()
+        return int(row["parse_fail_count"]) if row else 0
 
     def save_stage0(self, job_id: int, result: Stage0Result) -> None:
         with self._connect() as conn:
@@ -358,14 +477,23 @@ class JobRepository:
         self,
         job_id: int,
         status: JobStatus,
-        feedback_note: str | None = None,
-    ) -> None:
+        feedback_note: str | None = _UNSET,
+    ) -> JobRecord | None:
         with self._connect() as conn:
-            conn.execute(
-                "UPDATE jobs SET user_status = ?, feedback_note = COALESCE(?, feedback_note) "
-                "WHERE id = ?",
-                (status.value, feedback_note, job_id),
-            )
+            if feedback_note is _UNSET or feedback_note is None:
+                cursor = conn.execute(
+                    "UPDATE jobs SET user_status = ? WHERE id = ?",
+                    (status.value, job_id),
+                )
+            else:
+                cursor = conn.execute(
+                    "UPDATE jobs SET user_status = ?, feedback_note = ? WHERE id = ?",
+                    (status.value, feedback_note, job_id),
+                )
+            if cursor.rowcount == 0:
+                return None
+            row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+        return self._row_to_record(row) if row else None
 
     def get_state(self, key: str) -> str | None:
         with self._connect() as conn:
@@ -385,7 +513,7 @@ class JobRepository:
                 (key, value, _utc_now_iso()),
             )
 
-    def count_pending_scoring(self) -> int:
+    def count_pending_scoring(self, max_parse_failures: int = 2) -> int:
         with self._connect() as conn:
             row = conn.execute(
                 """
@@ -393,7 +521,9 @@ class JobRepository:
                 WHERE stage0_passed = 1
                   AND (embedding_passed IS NULL OR embedding_passed = 1)
                   AND tier IS NULL
-                """
+                  AND parse_fail_count < ?
+                """,
+                (max_parse_failures,),
             ).fetchone()
         return int(row["cnt"]) if row else 0
 

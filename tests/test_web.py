@@ -76,13 +76,23 @@ def test_dashboard_lists_jobs_and_updates_status(tmp_path: Path) -> None:
     items = listed.json()
     assert len(items) == 1
     assert items[0]["title"] == "ML Engineering Intern"
+    assert "description" not in items[0]
 
     detail = client.get(f"/api/jobs/{job_id}")
     assert detail.status_code == 200
     assert detail.json()["score"] == 92
+    assert "PyTorch" in detail.json()["description"]
+    assert client.get("/api/jobs/99999").status_code == 404
+
+    no_csrf = client.post(
+        f"/api/jobs/{job_id}/status",
+        json={"status": "applied", "feedback_note": "Submitted on Greenhouse"},
+    )
+    assert no_csrf.status_code == 403
 
     updated = client.post(
         f"/api/jobs/{job_id}/status",
+        headers={"X-Requested-With": "hungrier"},
         json={"status": "applied", "feedback_note": "Submitted on Greenhouse"},
     )
     assert updated.status_code == 200
@@ -91,9 +101,55 @@ def test_dashboard_lists_jobs_and_updates_status(tmp_path: Path) -> None:
     assert saved.user_status.value == "applied"
     assert saved.feedback_note == "Submitted on Greenhouse"
 
+    cleared = client.post(
+        f"/api/jobs/{job_id}/status",
+        headers={"X-Requested-With": "hungrier"},
+        json={"status": "saved", "feedback_note": ""},
+    )
+    assert cleared.status_code == 200
+    assert repo.get_job(job_id).feedback_note == ""
+
+    bad_host = client.get("/api/jobs", headers={"Host": "evil.attacker.test"})
+    assert bad_host.status_code == 403
+
     health = client.get("/api/health")
     assert health.status_code == 200
     assert "pending_scoring" in health.json()
+
+
+def test_dashboard_scan_sanitizes_errors_and_blocks_concurrent_runs(tmp_path: Path) -> None:
+    import threading
+
+    cfg = _test_config(tmp_path)
+    repo = JobRepository(cfg.resolved_db_path())
+    repo.init_schema()
+    started = threading.Event()
+    release = threading.Event()
+
+    def _slow_failing_scan() -> None:
+        started.set()
+        release.wait(timeout=2.0)
+        raise RuntimeError("https://api.telegram.org/bot999:SECRET/sendMessage failed")
+
+    client = TestClient(
+        create_app(repo=repo, config=cfg, require_token=False, scan_callback=_slow_failing_scan)
+    )
+    first = client.post("/api/scan", headers={"X-Requested-With": "hungrier"})
+    assert first.status_code == 200
+    assert first.json()["started"] is True
+    assert started.wait(timeout=2.0)
+
+    second = client.post("/api/scan", headers={"X-Requested-With": "hungrier"})
+    assert second.status_code == 200
+    assert second.json()["started"] is False
+
+    release.set()
+    for _ in range(40):
+        health = client.get("/api/health").json()
+        if not health["scan_running"]:
+            break
+    assert health["last_scan_error"] is not None
+    assert "SECRET" not in health["last_scan_error"]
 
 
 def test_dashboard_lan_mode_requires_token(tmp_path: Path) -> None:
@@ -104,7 +160,7 @@ def test_dashboard_lan_mode_requires_token(tmp_path: Path) -> None:
 
     client = TestClient(create_app(repo=repo, config=cfg, require_token=True))
     assert client.get("/api/jobs").status_code == 401
-    assert client.post("/api/scan").status_code == 401
+    assert client.post("/api/scan", headers={"X-Requested-With": "hungrier"}).status_code == 401
     assert client.get("/api/jobs", headers={"X-Dashboard-Token": "wrong"}).status_code == 401
 
     ok = client.get("/api/jobs", headers={"X-Dashboard-Token": "secret123"})
@@ -113,8 +169,13 @@ def test_dashboard_lan_mode_requires_token(tmp_path: Path) -> None:
 
 
 def test_cli_serve_refuses_lan_without_dashboard_token(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setenv("DASHBOARD_TOKEN", "")
-    repo_config = Path(__file__).resolve().parents[1] / "config"
+    import shutil
+
+    isolated_cfg = tmp_path / "config"
+    shutil.copytree(Path(__file__).resolve().parents[1] / "config", isolated_cfg)
+    (isolated_cfg / "profile.yaml").unlink(missing_ok=True)
+    monkeypatch.delenv("DASHBOARD_TOKEN", raising=False)
+
     runner = CliRunner()
     result = runner.invoke(
         cli_app,
@@ -122,9 +183,9 @@ def test_cli_serve_refuses_lan_without_dashboard_token(tmp_path: Path, monkeypat
             "serve",
             "--lan",
             "--config-dir",
-            str(repo_config),
+            str(isolated_cfg),
             "--profile-path",
-            str(repo_config / "profile.example.yaml"),
+            str(isolated_cfg / "profile.example.yaml"),
         ],
     )
     assert result.exit_code != 0

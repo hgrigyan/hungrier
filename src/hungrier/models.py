@@ -109,6 +109,7 @@ class JobRecord(BaseModel):
     workplace_type: str | None = None
     description: str
     posted_at: str | None = None
+    raw_metadata: dict[str, Any] = Field(default_factory=dict)
     first_seen_at: str
     stage0_passed: bool | None = None
     stage0_reason: str | None = None
@@ -116,6 +117,7 @@ class JobRecord(BaseModel):
     embedding_neg_sim: float | None = None
     embedding_margin: float | None = None
     embedding_passed: bool | None = None
+    parse_fail_count: int = 0
     score: int | None = None
     tier: JobTier | None = None
     guardrail_override: str | None = None
