@@ -1,0 +1,90 @@
+linkedin:
+  min_delay_seconds: 4.0
+  max_delay_seconds: 7.0
+  queries:
+    - search_term: "machine learning OR AI OR data intern OR junior"
+      location: "Budapest, Hungary"
+      results_wanted: 25
+      is_remote: false
+    - search_term: "software engineer OR backend OR devops intern OR junior"
+      location: "Budapest, Hungary"
+      results_wanted: 25
+      is_remote: false
+    - search_term: "remote python OR software OR ML intern OR junior"
+      location: "Armenia"
+      results_wanted: 20
+      is_remote: true
+    - search_term: "remote machine learning OR python OR backend intern"
+      location: "Hungary"
+      results_wanted: 20
+      is_remote: true
+
+ats_boards:
+  - provider: greenhouse
+    slug: wise
+    company: Wise
+    region_hint: budapest
+  - provider: ashby
+    slug: seon
+    company: SEON
+    region_hint: budapest
+  - provider: ashby
+    slug: shapr3d
+    company: Shapr3D
+    region_hint: budapest
+  - provider: greenhouse
+    slug: picsart
+    company: Picsart
+    region_hint: armenia
+  - provider: lever
+    slug: superannotate
+    company: SuperAnnotate
+    region_hint: armenia
+  - provider: greenhouse
+    slug: gitlab
+    company: GitLab
+    region_hint: remote
+  - provider: greenhouse
+    slug: datadog
+    company: Datadog
+    region_hint: remote
+  - provider: greenhouse
+    slug: cloudflare
+    company: Cloudflare
+    region_hint: remote
+  - provider: greenhouse
+    slug: canonical
+    company: Canonical
+    region_hint: remote
+  - provider: greenhouse
+    slug: grafanalabs
+    company: Grafana Labs
+    region_hint: remote
+  - provider: greenhouse
+    slug: elastic
+    company: Elastic
+    region_hint: remote
+  - provider: greenhouse
+    slug: intercom
+    company: Intercom
+    region_hint: remote
+  - provider: ashby
+    slug: linear
+    company: Linear
+    region_hint: remote
+  - provider: ashby
+    slug: elevenlabs
+    company: ElevenLabs
+    region_hint: remote
+  - provider: ashby
+    slug: sentry
+    company: Sentry
+    region_hint: remote
+  - provider: ashby
+    slug: posthog
+    company: PostHog
+    region_hint: remote
+  - provider: ashby
+    slug: render
+    company: Render
+    region_hint: remote

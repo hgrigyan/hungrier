@@ -1,0 +1,87 @@
+identity:
+  name: Jane Doe
+  location: Berlin, Germany
+  work_authorization: Student residence permit in Germany; eligible for local internships and remote contractor roles.
+  graduation: 2027-07
+  summary: Final-year BSc Computer Science student focused on machine learning, backend engineering, and data systems.
+
+education:
+  - institution: Example University
+    degree: BSc in Computer Science
+    period: 2024-09 to 2027-07
+    gpa: "3.9/4.0"
+    highlights:
+      - Coursework in Deep Learning, Databases, Algorithms, Operating Systems
+
+experience:
+  - role: Research Intern
+    organization: Example Lab
+    period: 2026-06 to Present
+    bullets:
+      - Built a Python and Docker data pipeline streaming events to PostgreSQL.
+
+projects:
+  - name: Example ML Project
+    tech: [Python, PyTorch, Docker]
+    summary: Trained and evaluated a neural model on real-world sequential data.
+
+skills:
+  programming: [Python, SQL, C, Java]
+  ml_data: [PyTorch, NumPy, Pandas, Scikit-Learn]
+  systems: [Docker, Git, Linux, Bash, PostgreSQL]
+
+languages:
+  - name: English
+    level: C1
+  - name: German
+    level: A2
+
+preferences:
+  target_roles:
+    - Machine Learning Intern
+    - Data Science Intern
+    - Data Engineering Intern
+    - Software Engineering Intern
+    - DevOps Intern
+  accepted_jd_languages: [en]
+  blocked_mandatory_languages: [de]
+  accepted_onsite_cities: [Berlin]
+  accepted_remote_countries: [Germany]
+  accept_broad_remote_regions: [Europe, EMEA, Worldwide]
+  rejected_title_keywords:
+    - senior
+    - staff
+    - principal
+    - lead
+    - architect
+    - director
+    - vp
+    - head of
+    - manager
+  entry_title_overrides:
+    - intern
+    - internship
+    - trainee
+    - junior
+    - graduate
+    - student
+    - entry
+    - working student
+  blacklisted_companies: []
+  hard_dealbreakers:
+    - Non-programming roles such as pure Excel, MS Office, manual support, or sales
+    - Mandatory fluent German required
+    - Senior roles requiring 3+ mandatory years of experience
+    - Explicit citizenship or third-country residency restrictions
+  notes: Open to full-time, part-time, hybrid, and remote entry-level engineering roles.
+
+anchors:
+  positive:
+    - Machine learning and deep learning engineering intern working with Python, PyTorch, model training, evaluation, and data pipelines.
+    - Data engineering or data science intern building SQL databases, ETL pipelines, streaming systems, and analytics in Python.
+    - Entry-level software engineer or backend developer writing production code in Python, Java, C, or TypeScript with Git and Linux.
+    - Junior DevOps, cloud, or automation engineering intern working with Docker, Linux, CI/CD, scripting, and infrastructure.
+  negative:
+    - Administrative assistant, customer service representative, or operations coordinator using Microsoft Excel, PowerPoint, and Outlook with no programming.
+    - Sales account executive, business development, marketing, recruiter, or HR specialist role.
+    - Senior staff architect or engineering manager leading teams with 7+ years of industry experience.
