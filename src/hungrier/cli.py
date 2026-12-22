@@ -355,6 +355,44 @@ def uninstall_task(
 
 
 @app.command()
+def serve(
+    config_dir: Annotated[Path, typer.Option(help="Path to config directory.")] = Path("config"),
+    profile_path: Annotated[Path | None, typer.Option(help="Optional profile YAML path.")] = None,
+    lan: Annotated[
+        bool, typer.Option(help="Bind 0.0.0.0 for phone access (requires DASHBOARD_TOKEN).")
+    ] = False,
+    host: Annotated[str | None, typer.Option(help="Explicit host address to bind.")] = None,
+    port: Annotated[int | None, typer.Option(help="Port to bind.")] = None,
+) -> None:
+    import uvicorn
+
+    from hungrier.web.app import create_app
+
+    config = load_config(config_dir=config_dir, profile_path=profile_path)
+    bind_host = host or ("0.0.0.0" if lan else config.settings.dashboard.host)
+    bind_port = port or config.settings.dashboard.port
+    is_non_local = lan or bind_host not in {"127.0.0.1", "localhost"}
+
+    if is_non_local and not config.secrets.dashboard_token.strip():
+        console.print(
+            "Refusing to bind beyond localhost without DASHBOARD_TOKEN set in .env. "
+            "Set DASHBOARD_TOKEN in .env or omit --lan."
+        )
+        raise typer.Exit(code=1)
+
+    repo = JobRepository(config.resolved_db_path())
+    repo.init_schema()
+    web_app = create_app(
+        repo=repo,
+        config=config,
+        require_token=is_non_local,
+        scan_callback=lambda: run_cycle(config=config, repo=repo),
+    )
+    console.print(f"Serving hungrier dashboard at http://{bind_host}:{bind_port}")
+    uvicorn.run(web_app, host=bind_host, port=bind_port)
+
+
+@app.command()
 def benchmark(
     model: Annotated[
         str | None, typer.Option(help="Override Ollama model tag (e.g. qwen3:8b or qwen2.5:7b).")
