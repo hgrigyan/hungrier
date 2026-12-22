@@ -1,0 +1,35 @@
+db_path: data/hungrier.db
+reports_dir: data/reports
+
+schedule:
+  digest_hour: 20
+  linkedin_default_hours: 48
+  linkedin_max_hours: 72
+  linkedin_overlap_hours: 2
+
+scoring:
+  strong_fit_min: 65
+  worth_a_shot_min: 45
+  borderline_min: 30
+  embedding_model: BAAI/bge-m3
+  embedding_device: cpu
+  embedding_min_pos_sim: 0.42
+  embedding_min_margin: 0.03
+  ollama_host: http://localhost:11434
+  ollama_model: qwen3:8b
+  ollama_think: false
+  ollama_temperature: 0.1
+  ollama_timeout_seconds: 90
+  max_jd_chars: 6000
+  rubric_weights:
+    skills_overlap: 0.35
+    seniority_fit_score: 0.30
+    role_alignment: 0.20
+    practical_fit: 0.15
+
+notifications:
+  instant_flood_threshold: 5
+
+dashboard:
+  host: 127.0.0.1
+  port: 8765
