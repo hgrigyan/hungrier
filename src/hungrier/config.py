@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 from typing import Literal
 
 import yaml
 from dotenv import load_dotenv
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
+
+_SLUG_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 
 
 class IdentityConfig(BaseModel):
@@ -80,7 +83,7 @@ class LinkedInQueryConfig(BaseModel):
     search_term: str
     location: str
     results_wanted: int = 25
-    is_remote: bool = False
+    require_remote: bool = False
 
 
 class LinkedInSourceConfig(BaseModel):
@@ -94,6 +97,14 @@ class SourceBoardConfig(BaseModel):
     slug: str
     company: str
     region_hint: str = "remote"
+
+    @field_validator("slug")
+    @classmethod
+    def validate_slug(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned or not _SLUG_RE.match(cleaned) or ".." in cleaned:
+            raise ValueError(f"Invalid ATS board slug: {value!r}")
+        return cleaned
 
 
 class SourcesConfig(BaseModel):

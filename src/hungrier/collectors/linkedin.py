@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import math
 import random
+import re
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -10,12 +11,19 @@ from typing import Any
 
 import pandas as pd
 
-from hungrier.collectors.base import is_location_in_scope
+from hungrier.collectors.base import contains_word_token, is_location_in_scope
 from hungrier.config import LinkedInSourceConfig, PreferencesConfig
 from hungrier.models import RawJob
 from hungrier.storage.db import JobRepository
 
 logger = logging.getLogger(__name__)
+_NON_REMOTE_PHRASES = re.compile(r"\b(not\s+remote|non[-\s]?remote|remote\s+sensing)\b", re.I)
+
+
+def _title_indicates_remote(title: str) -> bool:
+    if _NON_REMOTE_PHRASES.search(title):
+        return False
+    return contains_word_token(title, "remote")
 
 
 def compute_catchup_hours(
@@ -141,13 +149,18 @@ class LinkedInCollector:
                 if not title or not job_url:
                     continue
 
-                location = _clean_str(record.get("location")) or query.location
+                location = _clean_str(record.get("location"))
                 description = _clean_str(record.get("description"))
                 record_is_remote = _clean_bool(record.get("is_remote")) or (
-                    "remote" in location.lower() or "remote" in title.lower()
+                    contains_word_token(location, "remote") or _title_indicates_remote(title)
                 )
+                if query.require_remote and not record_is_remote:
+                    continue
                 workplace_type = "remote" if record_is_remote else None
-                allowed, _ = is_location_in_scope(location, workplace_type, self.preferences)
+                effective_location = location or (query.location if record_is_remote else "")
+                allowed, _ = is_location_in_scope(
+                    effective_location, workplace_type, self.preferences
+                )
                 if not allowed:
                     continue
 
@@ -160,7 +173,7 @@ class LinkedInCollector:
                         apply_url=direct_url,
                         title=title,
                         company=company or "Unknown",
-                        location=location,
+                        location=effective_location,
                         workplace_type=workplace_type,
                         description=description,
                         posted_at=_parse_posted_at(record.get("date_posted")),
