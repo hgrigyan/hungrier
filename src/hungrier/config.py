@@ -139,6 +139,8 @@ class ScoringSettings(BaseModel):
     ollama_model: str = "qwen3:8b"
     ollama_think: bool = False
     ollama_temperature: float = 0.1
+    ollama_num_ctx: int = 4096
+    ollama_num_predict: int = 600
     ollama_timeout_seconds: int = 90
     max_jd_chars: int = 6000
     rubric_weights: RubricWeights = Field(default_factory=RubricWeights)

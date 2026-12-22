@@ -1,0 +1,92 @@
+[
+  {
+    "id": "golden_ml_intern_bp",
+    "expected_tier": "strong_fit",
+    "title": "Machine Learning Engineering Intern",
+    "company": "Wise",
+    "location": "Budapest, Hungary",
+    "workplace_type": "hybrid",
+    "description": "Join our Risk ML team in Budapest as a BSc/MSc Computer Science student. You will train PyTorch and XGBoost models on streaming Kafka transaction features in Python and PostgreSQL. English is our working language; Hungarian is not required."
+  },
+  {
+    "id": "golden_swe_intern_bp",
+    "expected_tier": "strong_fit",
+    "title": "Software Engineering Intern (Backend)",
+    "company": "SEON",
+    "location": "Budapest, Hungary",
+    "workplace_type": "hybrid",
+    "description": "Entry-level internship for final-year CS students. Build Dockerized Python and SQL APIs, write unit tests, and work with GitLab CI/CD and Linux. Fluent English required."
+  },
+  {
+    "id": "golden_armenia_remote_en",
+    "expected_tier": "strong_fit",
+    "title": "Junior Data & ML Engineer (Remote)",
+    "company": "SuperAnnotate",
+    "location": "Yerevan, Armenia (Remote)",
+    "workplace_type": "remote",
+    "description": "Fully remote entry-level role for Armenian citizens. Work in Python, PyTorch, and Docker to build dataset curation pipelines and evaluate vision-language models. 0-1 years experience welcome."
+  },
+  {
+    "id": "golden_russian_jd_remote",
+    "expected_tier": "strong_fit",
+    "title": "Стажер Data Engineer / Python Developer",
+    "company": "ArmData Remote",
+    "location": "Armenia (Remote)",
+    "workplace_type": "remote",
+    "description": "Удаленная стажировка для студентов последних курсов Computer Science. Задачи: разработка ETL пайплайнов на Python, Apache Kafka, PostgreSQL и Docker. Требуется уверенный Python и SQL, опыт коммерческой работы не обязателен."
+  },
+  {
+    "id": "golden_armenian_jd_remote",
+    "expected_tier": "strong_fit",
+    "title": "Կրտսեր Python / ML ծրագրավորող (Հեռավար)",
+    "company": "YerevanAI",
+    "location": "Armenia (Remote)",
+    "workplace_type": "remote",
+    "description": "Լիովին հեռավար ստաժավորում կամ կրտսեր դիրք ուսանողների համար։ Աշխատանք Python, PyTorch, SQL և Docker գործիքներով տվյալների և մեքենայական ուսուցման մոդելների վրա։ Աշխատանքային փորձը պարտադիր չէ։"
+  },
+  {
+    "id": "golden_hu_nice_to_have",
+    "expected_tier": "strong_fit",
+    "title": "Junior DevOps & Automation Intern",
+    "company": "BudapestCloud",
+    "location": "Budapest, Hungary",
+    "workplace_type": "hybrid",
+    "description": "Part-time 25-30h/week student internship in Budapest. Automate CI/CD pipelines with Linux, Bash, Docker, and Python scripting. English C1 required; Hungarian language is a nice-to-have bonus."
+  },
+  {
+    "id": "golden_trap_hungarian_mandatory",
+    "expected_tier": "reject",
+    "title": "Python & Data Science Gyakornok",
+    "company": "MagyarBank",
+    "location": "Budapest, Hungary",
+    "workplace_type": "hybrid",
+    "description": "Join our Budapest analytics team working with Python, PyTorch, and SQL. Requirements: active university student status, fluent native-level Hungarian (C2) is mandatory for daily stakeholder meetings and documentation."
+  },
+  {
+    "id": "golden_trap_excel_disguised",
+    "expected_tier": "reject",
+    "title": "Junior Data Analyst Intern",
+    "company": "OfficeOps",
+    "location": "Budapest, Hungary",
+    "workplace_type": "onsite",
+    "description": "Maintain weekly spreadsheets in Microsoft Excel, build PowerPoint decks for executives, clean CRM entries, and send email reports in Outlook. No programming required."
+  },
+  {
+    "id": "golden_trap_hidden_senior",
+    "expected_tier": "reject",
+    "title": "Machine Learning Engineer",
+    "company": "EnterpriseAI",
+    "location": "Budapest, Hungary",
+    "workplace_type": "hybrid",
+    "description": "Design company-wide ML architecture in PyTorch and Kubernetes. Minimum 5+ years of commercial production ML engineering experience is strictly required."
+  },
+  {
+    "id": "golden_ambiguous_emea_remote",
+    "expected_tier": "borderline",
+    "title": "Graduate Python & ML Engineer",
+    "company": "EuroRemote",
+    "location": "Remote - EMEA",
+    "workplace_type": "remote",
+    "description": "Build PyTorch and PostgreSQL ML services in Python. Open to recent graduates across EMEA. Must have existing EU work authorization; contractor setup not specified."
+  }
+]

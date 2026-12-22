@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
+import time
 from pathlib import Path
 from typing import Annotated
 
@@ -12,7 +14,9 @@ from rich.table import Table
 from hungrier.collectors.ats import fetch_all_ats_boards
 from hungrier.collectors.linkedin import LinkedInCollector
 from hungrier.config import AppConfig, load_config
+from hungrier.models import JobRecord
 from hungrier.scoring.embeddings import EmbeddingScorer
+from hungrier.scoring.llm_judge import OllamaJudge
 from hungrier.scoring.stage0 import evaluate_stage0
 from hungrier.storage.db import JobRepository
 
@@ -190,3 +194,66 @@ def score(
     console.print(table)
     if not stage1_only:
         console.print("Stage 2 LLM judge will be wired in Milestone 3.")
+
+
+@app.command()
+def benchmark(
+    model: Annotated[
+        str | None, typer.Option(help="Override Ollama model tag (e.g. qwen3:8b or qwen2.5:7b).")
+    ] = None,
+    fixtures: Annotated[Path, typer.Option(help="Path to golden JDs JSON file.")] = Path(
+        "tests/fixtures/golden_jds.json"
+    ),
+    config_dir: Annotated[Path, typer.Option(help="Path to config directory.")] = Path("config"),
+) -> None:
+    config = load_config(config_dir=config_dir)
+    scoring_cfg = config.settings.scoring.model_copy()
+    if model:
+        scoring_cfg.ollama_model = model
+
+    judge = OllamaJudge(config.profile, scoring_cfg)
+    if not judge.health_check():
+        console.print(f"Ollama is not reachable at {scoring_cfg.ollama_host}. Start Ollama first.")
+        raise typer.Exit(code=1)
+
+    items = json.loads(fixtures.read_text(encoding="utf-8"))
+    table = Table(title=f"Golden JD Benchmark ({scoring_cfg.ollama_model})")
+    table.add_column("Case")
+    table.add_column("Expected")
+    table.add_column("Actual")
+    table.add_column("Score")
+    table.add_column("Time")
+    table.add_column("Override")
+
+    matched = 0
+    for idx, item in enumerate(items, start=1):
+        job = JobRecord(
+            id=idx,
+            source="benchmark",
+            external_id=item["id"],
+            dedup_key=item["id"],
+            url="https://example.com",
+            apply_url="https://example.com",
+            title=item["title"],
+            company=item["company"],
+            location=item["location"],
+            workplace_type=item.get("workplace_type"),
+            description=item["description"],
+            first_seen_at="2026-12-22T00:00:00+00:00",
+        )
+        t0 = time.perf_counter()
+        result = judge.evaluate(job)
+        elapsed = time.perf_counter() - t0
+        ok = result.tier.value == item["expected_tier"]
+        if ok:
+            matched += 1
+        table.add_row(
+            item["id"],
+            item["expected_tier"],
+            result.tier.value,
+            f"{result.score}%",
+            f"{elapsed:.1f}s",
+            result.guardrail_override or "-",
+        )
+    console.print(table)
+    console.print(f"Accuracy: {matched}/{len(items)} exact tier matches.")
