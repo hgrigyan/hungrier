@@ -19,6 +19,8 @@ scoring:
   ollama_model: qwen3:8b
   ollama_think: false
   ollama_temperature: 0.1
+  ollama_num_ctx: 4096
+  ollama_num_predict: 600
   ollama_timeout_seconds: 90
   max_jd_chars: 6000
   rubric_weights:
