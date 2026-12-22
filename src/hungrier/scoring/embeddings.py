@@ -42,7 +42,13 @@ def passes_embedding_gate(
 
 
 def build_job_embedding_text(job: JobRecord, max_chars: int = 4000) -> str:
-    body = job.description.strip()[:max_chars]
+    raw = job.description.strip()
+    if len(raw) <= max_chars:
+        body = raw
+    else:
+        head_len = int(max_chars * 0.375)
+        tail_len = max(0, max_chars - head_len)
+        body = f"{raw[:head_len]}\n...\n{raw[-tail_len:]}" if tail_len else raw[:max_chars]
     return f"{job.title} at {job.company} ({job.location})\n{body}"
 
 

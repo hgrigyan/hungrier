@@ -95,3 +95,17 @@ def test_embedding_scorer_passes_ml_and_drops_sales_excel() -> None:
     assert results[2].margin < 0.0
 
     scorer.release_memory()
+
+
+def test_build_job_embedding_text_keeps_head_and_tail_for_long_jds() -> None:
+    from hungrier.scoring.embeddings import build_job_embedding_text
+
+    head = "INTRO_HEADER " + ("boiler " * 400)
+    tail = "REQUIREMENTS_SECTION Python PyTorch SQL Docker"
+    long_job = _job(10, "ML Intern", f"{head}\n{tail}")
+    text = build_job_embedding_text(long_job, max_chars=1000)
+
+    assert "INTRO_HEADER" in text
+    assert "REQUIREMENTS_SECTION" in text
+    assert "PyTorch" in text
+    assert len(text) <= 1120

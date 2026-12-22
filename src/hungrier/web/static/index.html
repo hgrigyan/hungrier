@@ -220,6 +220,9 @@ async function selectJob(id) {
     const whyHtml = a && a.why_it_fits.length
       ? `<div class="box"><strong>Why it fits</strong><ul>${a.why_it_fits.map(x => `<li>${esc(x)}</li>`).join("")}</ul></div>`
       : "";
+    const missingHtml = a && a.missing_required_skills && a.missing_required_skills.length
+      ? `<div class="box"><strong>Missing required skills</strong><div class="muted">${a.missing_required_skills.map(x => esc(x)).join(", ")}</div></div>`
+      : "";
     const flagsHtml = a && a.red_flags.length
       ? `<div class="box"><strong>Red flags</strong><ul>${a.red_flags.map(x => `<li>${esc(x)}</li>`).join("")}</ul></div>`
       : "";
@@ -227,7 +230,7 @@ async function selectJob(id) {
       ? `<div class="box">
           <strong>Scores and constraints</strong>
           <div class="muted">
-            Skills: ${a.skills_overlap}/5 | Seniority: ${a.seniority_fit_score}/5 |
+            Category: ${esc(a.role_category)} | Skills: ${a.skills_overlap}/5 | Seniority: ${a.seniority_fit_score}/5 |
             Role: ${a.role_alignment}/5 | Practical: ${a.practical_fit}/5
           </div>
           <div class="muted">
@@ -255,7 +258,7 @@ async function selectJob(id) {
       <div style="margin-bottom:10px;">
         <input id="noteInput" style="width:100%;" placeholder="Optional note (saved when clicking a status button)" value="${esc(j.feedback_note || "")}">
       </div>
-      ${whyHtml}${flagsHtml}${rubricHtml}
+      ${whyHtml}${missingHtml}${flagsHtml}${rubricHtml}
       <h3>Description</h3>
       <pre class="jd">${esc(j.description)}</pre>
     `;
