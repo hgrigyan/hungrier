@@ -60,6 +60,8 @@ def test_html_to_clean_text_strips_tags_and_preserves_bullets() -> None:
         ("Europe (Remote)", None, True),
         ("San Francisco, CA (Remote US)", "remote", False),
         ("Budapest, Hungary; New York, United States", "hybrid", True),
+        ("Remote - US Only (not Budapest)", "remote", False),
+        ("Budapest, Hungary (Remote US)", "remote", False),
         ("London, United Kingdom", "onsite", False),
         ("Remote - US Only", "remote", False),
     ],
@@ -313,3 +315,42 @@ def test_cross_source_upgrade_avoids_unique_constraint_crash_and_preserves_metad
     )
     assert is_new is False
     assert merged_id in {li_id, gh_id}
+
+
+def test_source_board_slug_rejects_path_traversal() -> None:
+    with pytest.raises(ValueError):
+        SourceBoardConfig(provider="greenhouse", slug="../evil?x=1", company="Evil")
+
+
+@respx.mock
+async def test_ats_collectors_handle_lever_eu_lists_and_malformed_items() -> None:
+    respx.get("https://api.eu.lever.co/v0/postings/euco?mode=json").mock(
+        return_value=httpx.Response(
+            200,
+            json=[
+                {
+                    "id": "eu-1",
+                    "text": "ML Intern",
+                    "hostedUrl": "https://jobs.eu.lever.co/euco/eu-1",
+                    "categories": {"location": "Budapest, Hungary"},
+                    "descriptionPlain": "Intro.",
+                    "lists": [{"text": "Requirements", "content": "<li>Python</li>"}],
+                },
+                {"broken_item_missing_id": True},
+            ],
+        )
+    )
+    respx.get("https://boards-api.greenhouse.io/v1/boards/nulljobs/jobs?content=true").mock(
+        return_value=httpx.Response(200, json={"jobs": None})
+    )
+    boards = [
+        SourceBoardConfig(provider="lever_eu", slug="euco", company="EuCo"),
+        SourceBoardConfig(provider="greenhouse", slug="nulljobs", company="NullCo"),
+    ]
+    async with httpx.AsyncClient() as client:
+        jobs = await fetch_all_ats_boards(boards, _sample_preferences(), client)
+
+    assert len(jobs) == 1
+    assert jobs[0].source == "lever_eu"
+    assert "Requirements" in jobs[0].description
+    assert "- Python" in jobs[0].description

@@ -5,19 +5,19 @@ linkedin:
     - search_term: "machine learning OR AI OR data intern OR junior"
       location: "Budapest, Hungary"
       results_wanted: 25
-      is_remote: false
+      require_remote: false
     - search_term: "software engineer OR backend OR devops intern OR junior"
       location: "Budapest, Hungary"
       results_wanted: 25
-      is_remote: false
+      require_remote: false
     - search_term: "remote python OR software OR ML intern OR junior"
       location: "Armenia"
       results_wanted: 20
-      is_remote: true
+      require_remote: true
     - search_term: "remote machine learning OR python OR backend intern"
       location: "Hungary"
       results_wanted: 20
-      is_remote: true
+      require_remote: true
 
 ats_boards:
   - provider: greenhouse

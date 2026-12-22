@@ -224,3 +224,15 @@ def test_parse_failure_counter_stops_infinite_retry_loop(tmp_path: Path) -> None
     assert [j.id for j in repo.list_pending_scoring(max_parse_failures=2)] == [jid]
     assert repo.increment_parse_failure(jid) == 2
     assert repo.list_pending_scoring(max_parse_failures=2) == []
+
+
+def test_rubric_weights_rejects_invalid_sum() -> None:
+    from hungrier.config import RubricWeights
+
+    with pytest.raises(ValueError, match="sum to 1.0"):
+        RubricWeights(
+            skills_overlap=0.5,
+            seniority_fit_score=0.5,
+            role_alignment=0.2,
+            practical_fit=0.1,
+        )

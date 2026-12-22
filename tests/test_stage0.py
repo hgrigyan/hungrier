@@ -43,9 +43,19 @@ def test_stage0_keeps_entry_override_even_with_senior_word() -> None:
 
 
 def test_stage0_rejects_blacklisted_company() -> None:
-    result = evaluate_stage0(_job(company="spamcorp"), _prefs())
+    result = evaluate_stage0(_job(company="SpamCorp Ltd."), _prefs())
     assert result.passed is False
-    assert result.reason == "blacklisted_company:spamcorp"
+    assert result.reason is not None
+    assert "blacklisted_company" in result.reason
+
+
+def test_stage0_ignores_empty_keywords_in_config() -> None:
+    prefs = PreferencesConfig(
+        rejected_title_keywords=["", "   ", "senior"],
+        entry_title_overrides=["", "intern"],
+        blacklisted_companies=["", "  "],
+    )
+    assert evaluate_stage0(_job(title="Backend Developer"), prefs).passed is True
 
 
 def test_stage0_rejects_empty_or_tiny_description() -> None:

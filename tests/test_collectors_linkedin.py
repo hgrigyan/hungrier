@@ -59,13 +59,13 @@ def test_linkedin_collector_handles_partial_429_and_never_passes_easy_apply(
                 search_term="ml intern",
                 location="Budapest, Hungary",
                 results_wanted=10,
-                is_remote=False,
+                require_remote=False,
             ),
             LinkedInQueryConfig(
                 search_term="python intern",
                 location="Armenia",
                 results_wanted=10,
-                is_remote=True,
+                require_remote=True,
             ),
         ],
     )
@@ -124,7 +124,7 @@ def test_linkedin_collector_rejects_yerevan_onsite_even_on_remote_query(tmp_path
                 search_term="remote python intern",
                 location="Armenia",
                 results_wanted=5,
-                is_remote=True,
+                require_remote=True,
             )
         ],
     )
@@ -175,7 +175,67 @@ def test_linkedin_collector_treats_nan_is_remote_as_false(tmp_path: Path) -> Non
                 search_term="python intern",
                 location="Armenia",
                 results_wanted=5,
-                is_remote=False,
+                require_remote=False,
+            )
+        ],
+    )
+    collector = LinkedInCollector(
+        config=source_cfg,
+        preferences=_prefs(),
+        repo=repo,
+        scrape_fn=fake_scrape,
+        sleep_fn=lambda _: None,
+    )
+    jobs, _ = collector.collect()
+    assert jobs == []
+
+
+def test_linkedin_collector_ignores_remote_sensing_and_not_remote_titles(tmp_path: Path) -> None:
+    repo = JobRepository(tmp_path / "li_titles.db")
+    repo.init_schema()
+
+    def fake_scrape(**kwargs):
+        return pd.DataFrame(
+            [
+                {
+                    "id": "rs-1",
+                    "job_url": "https://www.linkedin.com/jobs/view/20",
+                    "title": "Remote Sensing ML Intern",
+                    "company": "GeoTech",
+                    "location": "Yerevan, Armenia",
+                    "is_remote": False,
+                    "description": "Satellite image processing on-site in Yerevan.",
+                },
+                {
+                    "id": "nr-2",
+                    "job_url": "https://www.linkedin.com/jobs/view/21",
+                    "title": "Python Intern (Not Remote)",
+                    "company": "OfficeTech",
+                    "location": "Yerevan, Armenia",
+                    "is_remote": False,
+                    "description": "On-site office role.",
+                },
+                {
+                    "id": "req-3",
+                    "job_url": "https://www.linkedin.com/jobs/view/22",
+                    "title": "Budapest On-Site Intern",
+                    "company": "BpTech",
+                    "location": "Budapest, Hungary",
+                    "is_remote": False,
+                    "description": "On-site Budapest role on a require_remote query.",
+                },
+            ]
+        )
+
+    source_cfg = LinkedInSourceConfig(
+        min_delay_seconds=0.0,
+        max_delay_seconds=0.0,
+        queries=[
+            LinkedInQueryConfig(
+                search_term="remote python intern",
+                location="Armenia",
+                results_wanted=5,
+                require_remote=True,
             )
         ],
     )
@@ -207,7 +267,7 @@ def test_linkedin_collector_all_429_does_not_advance_last_ok_timestamp(tmp_path:
                 search_term="ml intern",
                 location="Budapest, Hungary",
                 results_wanted=5,
-                is_remote=False,
+                require_remote=False,
             )
         ],
     )
