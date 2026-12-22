@@ -8,6 +8,7 @@ from pathlib import Path
 from xml.sax.saxutils import escape
 
 DEFAULT_TASK_NAME = "HungrierHourlyRun"
+MAX_LOG_BYTES = 2 * 1024 * 1024
 
 
 def should_send_evening_digest(
@@ -21,15 +22,32 @@ def should_send_evening_digest(
     return last_digest_date != today
 
 
+def _ps_single_quote(value: str) -> str:
+    return "'" + value.replace("'", "''") + "'"
+
+
 def write_hidden_runner_script(project_dir: Path, uv_executable: str) -> Path:
     data_dir = project_dir / "data"
     data_dir.mkdir(parents=True, exist_ok=True)
-    vbs_path = data_dir / "run_hidden.vbs"
+    ps1_path = data_dir / "run_hourly.ps1"
     log_path = data_dir / "hourly.log"
-    cmd = f'cmd /c cd /d "{project_dir}" && "{uv_executable}" run hungrier run >> "{log_path}" 2>&1'
-    escaped_cmd = cmd.replace('"', '""')
+    ps1_content = (
+        f"$projectDir = {_ps_single_quote(str(project_dir))}\n"
+        f"$uvExe = {_ps_single_quote(uv_executable)}\n"
+        f"$logFile = {_ps_single_quote(str(log_path))}\n"
+        f"if ((Test-Path $logFile) -and ((Get-Item $logFile).Length -gt {MAX_LOG_BYTES})) {{\n"
+        "  Move-Item -Force $logFile ($logFile + '.old')\n"
+        "}\n"
+        "Set-Location -LiteralPath $projectDir\n"
+        "& $uvExe run hungrier run *>> $logFile\n"
+    )
+    ps1_path.write_text(ps1_content, encoding="utf-8")
+
+    vbs_path = data_dir / "run_hidden.vbs"
+    escaped_ps1 = str(ps1_path).replace('"', '""')
+    ps_cmd = f'powershell.exe -NoProfile -ExecutionPolicy Bypass -File ""{escaped_ps1}""'
     vbs_path.write_text(
-        f'Set shell = CreateObject("WScript.Shell")\nshell.Run "{escaped_cmd}", 0, False\n',
+        f'Set shell = CreateObject("WScript.Shell")\nshell.Run "{ps_cmd}", 0, False\n',
         encoding="utf-8",
     )
     return vbs_path
@@ -72,7 +90,9 @@ def build_task_scheduler_xml(runner_script: Path, project_dir: Path) -> str:
 
 
 def install_windows_task(project_dir: Path, task_name: str = DEFAULT_TASK_NAME) -> str:
-    uv_path = shutil.which("uv") or "uv"
+    uv_path = shutil.which("uv")
+    if not uv_path:
+        raise RuntimeError("Could not locate 'uv' on PATH. Install uv before installing the task.")
     runner_script = write_hidden_runner_script(project_dir, uv_path)
     xml = build_task_scheduler_xml(runner_script, project_dir)
 

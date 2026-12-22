@@ -158,8 +158,11 @@ def run_cycle(
 
     strong_fits = repo.list_unnotified_strong_fits()
     if strong_fits and notifier is not None:
-        summary.instant_sent = notifier.send_instant_alerts(strong_fits, report_date=today_str)
-        repo.mark_instant_notified([j.id for j in strong_fits])
+        summary.instant_sent = notifier.send_instant_alerts(
+            strong_fits,
+            report_date=today_str,
+            on_sent=lambda job_id: repo.mark_instant_notified([job_id]),
+        )
 
     last_digest_date = repo.get_state("last_digest_date")
     if (
@@ -189,14 +192,14 @@ def status(
     config = load_config(config_dir=config_dir)
     repo = JobRepository(config.resolved_db_path())
     repo.init_schema()
-    all_jobs = repo.query_jobs(limit=10000)
+    total_jobs = repo.count_total_jobs()
     pending_s0 = len(repo.list_pending_stage0())
     pending_score = repo.count_pending_scoring()
     last_li = repo.get_state("last_linkedin_ok_at") or "never"
     last_digest = repo.get_state("last_digest_date") or "never"
     power_state = "AC" if is_on_ac_power() else "Battery"
     console.print(
-        f"Total jobs: {len(all_jobs)} | Pending Stage 0: {pending_s0} | "
+        f"Total jobs: {total_jobs} | Pending Stage 0: {pending_s0} | "
         f"Pending scoring: {pending_score} | Power: {power_state} | "
         f"Last LinkedIn: {last_li} | Last digest: {last_digest}"
     )

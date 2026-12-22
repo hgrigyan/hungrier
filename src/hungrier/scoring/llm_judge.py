@@ -2,21 +2,16 @@ from __future__ import annotations
 
 from typing import Any
 
-import httpx
-from ollama import Client as OllamaClient
 from pydantic import ValidationError
 
 from hungrier.config import ProfileConfig, RubricWeights, ScoringSettings
 from hungrier.models import JobEvaluation, JobRecord, JobTier, LLMJobAssessment
-
-
-class OllamaUnavailableError(RuntimeError):
-    pass
-
-
-class OllamaParseError(RuntimeError):
-    pass
-
+from hungrier.runtime.ollama import (
+    OllamaGateway,
+    OllamaModelError,
+    OllamaParseError,
+    OllamaUnavailableError,
+)
 
 _LANGUAGE_NAMES = {
     "en": "English",
@@ -169,42 +164,33 @@ class OllamaJudge:
         profile: ProfileConfig,
         settings: ScoringSettings,
         client: Any | None = None,
+        gateway: OllamaGateway | None = None,
     ) -> None:
         self.profile = profile
         self.settings = settings
-        self._client = client or OllamaClient(
+        self.gateway = gateway or OllamaGateway(
             host=settings.ollama_host,
-            timeout=settings.ollama_timeout_seconds,
+            timeout_seconds=settings.ollama_timeout_seconds,
+            client=client,
         )
 
     def health_check(self) -> bool:
-        try:
-            response = httpx.get(f"{self.settings.ollama_host.rstrip('/')}/api/tags", timeout=3.0)
-            return response.status_code == 200
-        except Exception:
-            return False
+        return self.gateway.health_check()
 
     def evaluate(self, job: JobRecord) -> JobEvaluation:
         messages = build_judge_messages(job, self.profile, max_jd_chars=self.settings.max_jd_chars)
         try:
-            response = self._client.chat(
+            content = self.gateway.chat_structured(
                 model=self.settings.ollama_model,
                 messages=messages,
-                format=LLMJobAssessment.model_json_schema(),
+                json_schema=LLMJobAssessment.model_json_schema(),
                 think=self.settings.ollama_think,
-                options={
-                    "temperature": self.settings.ollama_temperature,
-                    "num_ctx": self.settings.ollama_num_ctx,
-                    "num_predict": self.settings.ollama_num_predict,
-                },
+                temperature=self.settings.ollama_temperature,
+                num_ctx=self.settings.ollama_num_ctx,
+                num_predict=self.settings.ollama_num_predict,
             )
-            content = (
-                response.message.content
-                if hasattr(response, "message")
-                else response["message"]["content"]
-            )
-        except Exception as exc:
-            raise OllamaUnavailableError(f"Ollama evaluation failed: {exc}") from exc
+        except OllamaModelError as exc:
+            raise OllamaUnavailableError(str(exc)) from exc
 
         try:
             assessment = LLMJobAssessment.model_validate_json(content)

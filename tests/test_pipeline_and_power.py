@@ -241,6 +241,7 @@ def test_pipeline_skips_malformed_llm_response_and_continues_batch(tmp_path: Pat
     assert summary.stage2_scored == 1
     assert summary.strong_fits == 1
     assert repo.get_job(bad_id).tier is None
+    assert repo.get_job(bad_id).parse_fail_count == 1
     assert repo.get_job(good_id).tier == JobTier.STRONG_FIT
 
 

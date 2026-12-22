@@ -186,3 +186,48 @@ def test_evening_digest_excludes_instant_pushed_and_applied_from_text_but_keeps_
     assert len(sent_docs) == 1
     assert b"Already Pushed Strong Fit" in sent_docs[0]
     assert b"Borderline EMEA Dev" in sent_docs[0]
+
+
+@respx.mock
+def test_telegram_redacts_bot_token_on_error_and_marks_cards_incrementally() -> None:
+    from hungrier.notify.telegram import TelegramDeliveryError, format_instant_card
+
+    secret_token = "123456789:SUPER_SECRET_BOT_TOKEN_XYZ"
+    call_count = 0
+
+    def _fail_second(request: httpx.Request) -> httpx.Response:
+        nonlocal call_count
+        call_count += 1
+        if call_count == 2:
+            return httpx.Response(400, json={"ok": False, "description": "Bad Request"})
+        return httpx.Response(200, json={"ok": True})
+
+    respx.post(f"https://api.telegram.org/bot{secret_token}/sendMessage").mock(
+        side_effect=_fail_second
+    )
+    notifier = TelegramNotifier(bot_token=secret_token, chat_id="12345", flood_threshold=5)
+    marked: list[int] = []
+
+    try:
+        notifier.send_instant_alerts(
+            [_make_job(1), _make_job(2)],
+            report_date="2026-12-22",
+            on_sent=marked.append,
+        )
+        raise AssertionError("Expected TelegramDeliveryError")
+    except TelegramDeliveryError as exc:
+        assert secret_token not in str(exc)
+
+    assert marked == [1]
+
+    huge_job = _make_job(3, title="X" * 5000)
+    card = format_instant_card(huge_job)
+    assert len(card) <= 3900
+
+
+def test_telegram_chunk_lines_splits_oversized_single_line() -> None:
+    from hungrier.notify.telegram import _chunk_lines
+
+    chunks = _chunk_lines(["A" * 8000, "B" * 100], max_len=3900)
+    assert len(chunks) >= 3
+    assert all(len(chunk) <= 3900 for chunk in chunks)

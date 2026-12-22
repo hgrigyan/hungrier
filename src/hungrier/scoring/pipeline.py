@@ -58,25 +58,22 @@ class ScoringPipeline:
             return summary
 
         pending_all = self.repo.list_pending_scoring()
+        llm_candidates = [job for job in pending_all if job.embedding_passed is True]
         need_embeddings = [job for job in pending_all if job.embedding_passed is None]
         if need_embeddings:
             embedder = self._get_embedder()
             scored = embedder.score_jobs(need_embeddings)
             embedder.release_memory()
+            by_id = {job.id: job for job in need_embeddings}
             for job_id, emb_result in scored:
                 self.repo.save_embedding(job_id, emb_result)
                 if emb_result.passed:
                     summary.stage1_passed += 1
+                    llm_candidates.append(by_id[job_id])
                 else:
                     summary.stage1_rejected += 1
 
-        if stage1_only:
-            return summary
-
-        llm_candidates = [
-            job for job in self.repo.list_pending_scoring() if job.embedding_passed is True
-        ]
-        if not llm_candidates:
+        if stage1_only or not llm_candidates:
             return summary
 
         judge = self._get_judge()
@@ -88,7 +85,13 @@ class ScoringPipeline:
                 summary.ollama_unavailable = True
                 break
             except OllamaParseError as exc:
-                logger.warning("Skipping malformed LLM response for job %s: %s", job.id, exc)
+                attempts = self.repo.increment_parse_failure(job.id)
+                logger.warning(
+                    "Skipping malformed LLM response for job %s (attempt %s): %s",
+                    job.id,
+                    attempts,
+                    exc,
+                )
                 continue
 
             self.repo.save_evaluation(job.id, evaluation)
