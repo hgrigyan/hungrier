@@ -3,7 +3,7 @@
     "id": "golden_ml_intern_bp",
     "expected_tier": "strong_fit",
     "title": "Machine Learning Engineering Intern",
-    "company": "Wise",
+    "company": "FinTechCo",
     "location": "Budapest, Hungary",
     "workplace_type": "hybrid",
     "description": "Join our Risk ML team in Budapest as a BSc/MSc Computer Science student. You will train PyTorch and XGBoost models on streaming Kafka transaction features in Python and PostgreSQL. English is our working language; Hungarian is not required."
@@ -12,7 +12,7 @@
     "id": "golden_swe_intern_bp",
     "expected_tier": "strong_fit",
     "title": "Software Engineering Intern (Backend)",
-    "company": "SEON",
+    "company": "FraudCo",
     "location": "Budapest, Hungary",
     "workplace_type": "hybrid",
     "description": "Entry-level internship for final-year CS students. Build Dockerized Python and SQL APIs, write unit tests, and work with GitLab CI/CD and Linux. Fluent English required."
@@ -21,28 +21,19 @@
     "id": "golden_armenia_remote_en",
     "expected_tier": "strong_fit",
     "title": "Junior Data & ML Engineer (Remote)",
-    "company": "SuperAnnotate",
+    "company": "VisionCo",
     "location": "Yerevan, Armenia (Remote)",
     "workplace_type": "remote",
-    "description": "Fully remote entry-level role for Armenian citizens. Work in Python, PyTorch, and Docker to build dataset curation pipelines and evaluate vision-language models. 0-1 years experience welcome."
+    "description": "Fully remote entry-level role in Armenia. Work in Python, PyTorch, and Docker to build dataset curation pipelines and evaluate vision-language models. 0-1 years experience welcome."
   },
   {
     "id": "golden_russian_jd_remote",
     "expected_tier": "strong_fit",
     "title": "Стажер Data Engineer / Python Developer",
-    "company": "ArmData Remote",
+    "company": "DataRemote",
     "location": "Armenia (Remote)",
     "workplace_type": "remote",
     "description": "Удаленная стажировка для студентов последних курсов Computer Science. Задачи: разработка ETL пайплайнов на Python, Apache Kafka, PostgreSQL и Docker. Требуется уверенный Python и SQL, опыт коммерческой работы не обязателен."
-  },
-  {
-    "id": "golden_armenian_jd_remote",
-    "expected_tier": "strong_fit",
-    "title": "Կրտսեր Python / ML ծրագրավորող (Հեռավար)",
-    "company": "YerevanAI",
-    "location": "Armenia (Remote)",
-    "workplace_type": "remote",
-    "description": "Լիովին հեռավար ստաժավորում կամ կրտսեր դիրք ուսանողների համար։ Աշխատանք Python, PyTorch, SQL և Docker գործիքներով տվյալների և մեքենայական ուսուցման մոդելների վրա։ Աշխատանքային փորձը պարտադիր չէ։"
   },
   {
     "id": "golden_hu_nice_to_have",
@@ -57,7 +48,7 @@
     "id": "golden_trap_hungarian_mandatory",
     "expected_tier": "reject",
     "title": "Python & Data Science Gyakornok",
-    "company": "MagyarBank",
+    "company": "LocalBank",
     "location": "Budapest, Hungary",
     "workplace_type": "hybrid",
     "description": "Join our Budapest analytics team working with Python, PyTorch, and SQL. Requirements: active university student status, fluent native-level Hungarian (C2) is mandatory for daily stakeholder meetings and documentation."
@@ -88,5 +79,50 @@
     "location": "Remote - EMEA",
     "workplace_type": "remote",
     "description": "Build PyTorch and PostgreSQL ML services in Python. Open to recent graduates across EMEA. Must have existing EU work authorization; contractor setup not specified."
+  },
+  {
+    "id": "golden_trap_aml_osint_researcher",
+    "expected_tier": "reject",
+    "title": "Anti-Money Laundering (AML) Data Researcher",
+    "company": "ComplianceCo",
+    "location": "Budapest, Hungary",
+    "workplace_type": "remote",
+    "description": "Use open-source intelligence (OSINT) methods to verify sanctions, PEPs, and watchlists and read legal or regulatory texts. Degree in law, economics, or international relations is an advantage. Basic SQL, CSV, or Python is not required, but a plus."
+  },
+  {
+    "id": "golden_trap_corporate_it_mdm",
+    "expected_tier": "reject",
+    "title": "IT Engineer",
+    "company": "VoiceStartup",
+    "location": "Remote",
+    "workplace_type": "remote",
+    "description": "Strong hands-on background managing enterprise scale IT systems, Okta IAM (SAML, SCIM, OIDC), Google Workspace, Mobile Device Management (Jamf, Kandji), Cisco Meraki office networks, and SOC 2 compliance. Scripting in Python or Bash is helpful."
+  },
+  {
+    "id": "golden_trap_titleless_senior_startup",
+    "expected_tier": "reject",
+    "title": "Full-Stack Engineer (Backend Leaning) - Payments",
+    "company": "VoiceStartup",
+    "location": "Remote",
+    "workplace_type": "remote",
+    "description": "We are IOI medalists and ex-founders. Expertise in Python and a strong background in backend development. Lead our migration of enterprise pricing and billing systems handling live money with minimal direction. Team based across UK, EU, and US."
+  },
+  {
+    "id": "golden_trap_solo_mobile_owner",
+    "expected_tier": "reject",
+    "title": "Mobile Engineer - Music App",
+    "company": "VoiceStartup",
+    "location": "Remote",
+    "workplace_type": "remote",
+    "description": "Own our production mobile app across iOS and Android. Have shipped a well-designed production mobile app to real users using SwiftUI or Kotlin Jetpack Compose. Based in Europe or US East Coast."
+  },
+  {
+    "id": "golden_trap_devrel_marketing",
+    "expected_tier": "reject",
+    "title": "Developer Relations",
+    "company": "ToolCo",
+    "location": "Europe",
+    "workplace_type": "remote",
+    "description": "Think of it as a product-obsessed marketer who is genuinely technical. Create Twitter/X threads, YouTube videos, blog posts, and live demos end to end. Open to candidates based in the US and Europe."
   }
 ]

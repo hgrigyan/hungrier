@@ -26,6 +26,7 @@ def _render_card(job: JobRecord) -> str:
     status_badge = html.escape(job.user_status.value)
 
     why_items = ""
+    missing_items = ""
     flags_items = ""
     work_auth = ""
     override_html = ""
@@ -33,6 +34,11 @@ def _render_card(job: JobRecord) -> str:
         if job.assessment.why_it_fits:
             lis = "".join(f"<li>{html.escape(item)}</li>" for item in job.assessment.why_it_fits)
             why_items = f"<div class='block'><strong>Why it fits:</strong><ul>{lis}</ul></div>"
+        if job.assessment.missing_required_skills:
+            missing = ", ".join(
+                html.escape(item) for item in job.assessment.missing_required_skills
+            )
+            missing_items = f"<p class='meta'>Missing skills: {missing}</p>"
         if job.assessment.red_flags:
             lis = "".join(f"<li>{html.escape(item)}</li>" for item in job.assessment.red_flags)
             flags_items = (
@@ -56,7 +62,7 @@ def _render_card(job: JobRecord) -> str:
         f"</div>"
         f"<h2>{title}</h2>"
         f"<p class='meta'>{company} | {location}</p>"
-        f"{work_auth}{override_html}{why_items}{flags_items}"
+        f"{work_auth}{override_html}{missing_items}{why_items}{flags_items}"
         f"<a class='apply-btn' href='{apply_url}' target='_blank' rel='noopener'>"
         f"Open Application</a>"
         f"</article>"

@@ -62,14 +62,16 @@ class EmbeddingResult(BaseModel):
 
 
 class LLMJobAssessment(BaseModel):
+    missing_required_skills: list[str] = Field(default_factory=list)
     why_it_fits: list[str] = Field(default_factory=list)
     red_flags: list[str] = Field(default_factory=list)
     role_category: Literal["ml_ai", "data", "swe", "devops", "other"]
     blocked_language_required: Literal["none", "nice_to_have", "mandatory"]
-    seniority_fit: Literal["intern_entry", "stretch_junior", "too_senior"]
     is_actual_programming: bool
-    work_auth_eligibility: Literal["eligible", "ambiguous", "ineligible"]
+    seniority_evidence: str = ""
+    seniority_fit: Literal["intern_entry", "stretch_junior", "too_senior"]
     work_auth_note: str
+    work_auth_eligibility: Literal["eligible", "ambiguous", "ineligible"]
     skills_overlap: int = Field(ge=0, le=5)
     seniority_fit_score: int = Field(ge=0, le=5)
     role_alignment: int = Field(ge=0, le=5)

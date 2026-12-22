@@ -12,6 +12,7 @@ from hungrier.config import (
     ScoringSettings,
 )
 from hungrier.models import JobRecord, JobTier, LLMJobAssessment
+from hungrier.runtime.ollama import OllamaGateway, OllamaParseError
 from hungrier.scoring.llm_judge import (
     OllamaJudge,
     OllamaUnavailableError,
@@ -24,13 +25,14 @@ from hungrier.scoring.llm_judge import (
 def _assessment(**overrides) -> LLMJobAssessment:
     base = {
         "why_it_fits": ["Strong Python and PyTorch overlap"],
+        "missing_required_skills": [],
         "red_flags": [],
         "role_category": "ml_ai",
         "blocked_language_required": "none",
         "seniority_fit": "intern_entry",
         "is_actual_programming": True,
         "work_auth_eligibility": "eligible",
-        "work_auth_note": "Budapest hybrid student internship.",
+        "work_auth_note": "Local hybrid student internship.",
         "skills_overlap": 5,
         "seniority_fit_score": 5,
         "role_alignment": 5,
@@ -44,7 +46,7 @@ def _profile() -> ProfileConfig:
     return ProfileConfig(
         identity=IdentityConfig(
             name="Alex",
-            location="Budapest, Hungary",
+            location="Berlin, Germany",
             work_authorization="Student residence permit.",
             graduation="2027-07",
             summary="Final-year BSc CS student focused on ML and data systems.",
@@ -52,14 +54,15 @@ def _profile() -> ProfileConfig:
         skills={"programming": ["Python", "SQL"], "ml_data": ["PyTorch", "XGBoost"]},
         languages=[
             LanguageEntry(name="English", level="C1"),
-            LanguageEntry(name="Russian", level="C1"),
-            LanguageEntry(name="Armenian", level="Native"),
-            LanguageEntry(name="Hungarian", level="A2"),
+            LanguageEntry(name="German", level="A2"),
         ],
         preferences=PreferencesConfig(
-            accepted_jd_languages=["en", "ru", "hy"],
-            blocked_mandatory_languages=["hu"],
-            hard_dealbreakers=["Mandatory fluent Hungarian", "Non-coding Excel roles"],
+            accepted_jd_languages=["en"],
+            blocked_mandatory_languages=["de"],
+            accepted_onsite_cities=["Berlin"],
+            accepted_remote_countries=["Germany"],
+            accept_broad_remote_regions=["Europe", "EMEA", "Worldwide"],
+            hard_dealbreakers=["Mandatory fluent German", "Non-coding Excel roles"],
         ),
         anchors=AnchorsConfig(positive=["ML intern"], negative=["Excel clerk"]),
     )
@@ -70,14 +73,14 @@ def _job() -> JobRecord:
         id=1,
         source="greenhouse",
         external_id="gh-1",
-        dedup_key="wise::ml intern",
+        dedup_key="co::ml intern::berlin",
         url="https://example.com/1",
         apply_url="https://example.com/1",
         title="ML Engineering Intern",
-        company="Wise",
-        location="Budapest, Hungary",
+        company="ExampleCo",
+        location="Berlin, Germany",
         workplace_type="hybrid",
-        description="Build Python and PyTorch ML models in Budapest.",
+        description="Build Python and PyTorch ML models in Berlin.",
         first_seen_at="2026-12-22T09:00:00+00:00",
     )
 
@@ -138,12 +141,7 @@ def test_compute_rubric_score_exact_weighted_math() -> None:
 @pytest.mark.parametrize(
     ("overrides", "score", "expected_tier", "expect_override"),
     [
-        (
-            {"blocked_language_required": "mandatory"},
-            97,
-            JobTier.REJECT,
-            True,
-        ),
+        ({"blocked_language_required": "mandatory"}, 97, JobTier.REJECT, True),
         ({"is_actual_programming": False}, 90, JobTier.REJECT, True),
         ({"seniority_fit": "too_senior"}, 85, JobTier.REJECT, True),
         ({"work_auth_eligibility": "ineligible"}, 85, JobTier.REJECT, True),
@@ -169,32 +167,71 @@ def test_guardrails_and_tier_thresholds(
     assert (reason is not None) is expect_override
 
 
-def test_build_judge_messages_contains_profile_rubric_and_truncated_jd() -> None:
+def test_broad_remote_guardrail_caps_unconfirmed_global_remote_at_borderline() -> None:
+    from hungrier.scoring.llm_judge import is_broad_remote_without_local_mention
+
+    prefs = _profile().preferences
+    emea_job = _job().model_copy(
+        update={
+            "location": "Remote - EMEA",
+            "workplace_type": "remote",
+            "description": "Remote Python engineering role across Europe.",
+        }
+    )
+    local_job = _job().model_copy(
+        update={
+            "location": "Berlin, Germany",
+            "workplace_type": "hybrid",
+            "description": "Hybrid Berlin role.",
+        }
+    )
+    assert is_broad_remote_without_local_mention(emea_job, prefs) is True
+    assert is_broad_remote_without_local_mention(local_job, prefs) is False
+
+    tier, reason = assign_tier_with_guardrails(
+        _assessment(work_auth_eligibility="eligible"),
+        85,
+        ScoringSettings(),
+        broad_remote_unconfirmed=True,
+    )
+    assert tier == JobTier.BORDERLINE
+    assert reason is not None
+    assert "Broad remote" in reason
+
+
+def test_build_judge_messages_wraps_untrusted_jd_and_includes_grounding_rules() -> None:
     long_job = _job().model_copy(update={"description": "A" * 9000})
     messages = build_judge_messages(long_job, _profile(), max_jd_chars=500)
     assert len(messages) == 2
     assert messages[0]["role"] == "system"
     assert messages[1]["role"] == "user"
-    assert "PyTorch" in messages[0]["content"]
-    assert "Hungarian" in messages[0]["content"]
-    assert "Wise" in messages[1]["content"]
-    assert len(messages[1]["content"]) < 1200
+    system = messages[0]["content"]
+    user = messages[1]["content"]
+    assert "PyTorch" in system
+    assert "German" in system
+    assert "Accepted JD Languages: English" in system
+    assert "missing_required_skills" in system
+    assert "<untrusted_job_posting>" in user
+    assert "</untrusted_job_posting>" in user
+    assert "ExampleCo" in user
+    assert len(user) < 1200
 
 
 def test_build_judge_messages_uses_configured_blocked_languages_for_forks() -> None:
-    german_profile = _profile().model_copy(
+    french_profile = _profile().model_copy(
         update={
             "languages": [LanguageEntry(name="English", level="C1")],
             "preferences": PreferencesConfig(
                 accepted_jd_languages=["en"],
-                blocked_mandatory_languages=["de", "French"],
+                blocked_mandatory_languages=["fr", "pt"],
             ),
         }
     )
-    messages = build_judge_messages(_job(), german_profile)
+    messages = build_judge_messages(_job(), french_profile)
     system = messages[0]["content"]
-    assert "blocked languages: German, French" in system
-    assert "Hungarian" not in system
+    rules_section = system.split("STRICT EVALUATION RULES:")[1]
+    assert "blocked languages: French, Portuguese" in rules_section
+    assert "German" not in rules_section
 
 
 def test_assessment_accepts_legacy_hungarian_required_json() -> None:
@@ -207,9 +244,10 @@ def test_assessment_accepts_legacy_hungarian_required_json() -> None:
     )
     parsed = LLMJobAssessment.model_validate_json(legacy_json)
     assert parsed.blocked_language_required == "mandatory"
+    assert parsed.missing_required_skills == []
 
 
-def test_ollama_judge_calls_structured_chat_and_raises_on_connection_error() -> None:
+def test_ollama_judge_calls_structured_chat_and_handles_parse_and_connection_errors() -> None:
     captured: dict = {}
     sample = _assessment(
         skills_overlap=4,
@@ -219,11 +257,15 @@ def test_ollama_judge_calls_structured_chat_and_raises_on_connection_error() -> 
     )
 
     class _FakeOllama:
+        def list(self):
+            return {"models": []}
+
         def chat(self, **kwargs):
             captured.update(kwargs)
             return SimpleNamespace(message=SimpleNamespace(content=sample.model_dump_json()))
 
     judge = OllamaJudge(_profile(), ScoringSettings(), client=_FakeOllama())
+    assert judge.health_check() is True
     evaluation = judge.evaluate(_job())
 
     assert evaluation.score == 80
@@ -233,10 +275,23 @@ def test_ollama_judge_calls_structured_chat_and_raises_on_connection_error() -> 
     assert captured["format"] == LLMJobAssessment.model_json_schema()
     assert captured["options"]["temperature"] == pytest.approx(0.1)
 
+    class _TruncatedOllama:
+        def chat(self, **kwargs):
+            return {"message": {"content": '{"why_it_fits": ["cut off'}}
+
+    parse_judge = OllamaJudge(_profile(), ScoringSettings(), client=_TruncatedOllama())
+    with pytest.raises(OllamaParseError):
+        parse_judge.evaluate(_job())
+
     class _BrokenOllama:
+        def list(self):
+            raise ConnectionError("offline")
+
         def chat(self, **kwargs):
             raise ConnectionError("Ollama daemon offline")
 
-    broken_judge = OllamaJudge(_profile(), ScoringSettings(), client=_BrokenOllama())
+    broken_gw = OllamaGateway(client=_BrokenOllama())
+    assert broken_gw.health_check() is False
+    broken_judge = OllamaJudge(_profile(), ScoringSettings(), gateway=broken_gw)
     with pytest.raises(OllamaUnavailableError):
         broken_judge.evaluate(_job())
