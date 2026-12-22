@@ -12,6 +12,8 @@ from rich.table import Table
 from hungrier.collectors.ats import fetch_all_ats_boards
 from hungrier.collectors.linkedin import LinkedInCollector
 from hungrier.config import AppConfig, load_config
+from hungrier.scoring.embeddings import EmbeddingScorer
+from hungrier.scoring.stage0 import evaluate_stage0
 from hungrier.storage.db import JobRepository
 
 app = typer.Typer(
@@ -119,3 +121,72 @@ def collect(
         for item in recent:
             table.add_row(str(item.id), item.source, item.company, item.title, item.location)
         console.print(table)
+
+
+@app.command()
+def score(
+    config_dir: Annotated[Path, typer.Option(help="Path to config directory.")] = Path("config"),
+    stage1_only: Annotated[
+        bool, typer.Option(help="Run Stage 0 and Stage 1 embeddings only.")
+    ] = True,
+    verbose: Annotated[bool, typer.Option("--verbose", "-v", help="Show info logs.")] = False,
+) -> None:
+    _configure_logging(verbose)
+    config = load_config(config_dir=config_dir)
+    repo = JobRepository(config.resolved_db_path())
+    repo.init_schema()
+
+    pending_s0 = repo.list_pending_stage0()
+    s0_passed = 0
+    s0_rejected = 0
+    for job in pending_s0:
+        res = evaluate_stage0(job, config.profile.preferences)
+        repo.save_stage0(job.id, res)
+        if res.passed:
+            s0_passed += 1
+        else:
+            s0_rejected += 1
+    console.print(f"Stage 0: {s0_passed} passed, {s0_rejected} rejected.")
+
+    candidates = [j for j in repo.list_pending_scoring() if j.embedding_passed is None]
+    if not candidates:
+        console.print("No pending jobs for Stage 1 embeddings.")
+        return
+
+    scorer = EmbeddingScorer(config.profile, config.settings.scoring)
+    scored = scorer.score_jobs(candidates)
+    scorer.release_memory()
+
+    s1_passed = 0
+    s1_rejected = 0
+    for job_id, emb_result in scored:
+        repo.save_embedding(job_id, emb_result)
+        if emb_result.passed:
+            s1_passed += 1
+        else:
+            s1_rejected += 1
+
+    console.print(f"Stage 1 (BAAI/bge-m3): {s1_passed} passed, {s1_rejected} dropped.")
+    table = Table(title="Stage 1 Embedding Scores")
+    table.add_column("ID", style="dim")
+    table.add_column("Pass")
+    table.add_column("Pos")
+    table.add_column("Neg")
+    table.add_column("Margin")
+    table.add_column("Company")
+    table.add_column("Title")
+    by_id = {j.id: j for j in candidates}
+    for job_id, emb_result in sorted(scored, key=lambda pair: pair[1].margin, reverse=True)[:20]:
+        job = by_id[job_id]
+        table.add_row(
+            str(job_id),
+            "YES" if emb_result.passed else "NO",
+            f"{emb_result.max_pos_sim:.3f}",
+            f"{emb_result.max_neg_sim:.3f}",
+            f"{emb_result.margin:+.3f}",
+            job.company,
+            job.title,
+        )
+    console.print(table)
+    if not stage1_only:
+        console.print("Stage 2 LLM judge will be wired in Milestone 3.")
