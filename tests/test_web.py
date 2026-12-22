@@ -1,9 +1,7 @@
 from pathlib import Path
 
 from fastapi.testclient import TestClient
-from typer.testing import CliRunner
 
-from hungrier.cli import app as cli_app
 from hungrier.config import load_config
 from hungrier.models import JobEvaluation, JobTier, LLMJobAssessment, RawJob
 from hungrier.storage.db import JobRepository
@@ -47,14 +45,13 @@ def _seed(repo: JobRepository) -> int:
     return job_id
 
 
-def _test_config(tmp_path: Path, dashboard_token: str = ""):
+def _test_config(tmp_path: Path):
     repo_config = Path(__file__).resolve().parents[1] / "config"
     cfg = load_config(
         config_dir=repo_config,
         profile_path=repo_config / "profile.example.yaml",
     )
     cfg.settings.db_path = tmp_path / "web.db"
-    cfg.secrets.dashboard_token = dashboard_token
     return cfg
 
 
@@ -64,12 +61,13 @@ def test_dashboard_lists_jobs_and_updates_status(tmp_path: Path) -> None:
     repo.init_schema()
     job_id = _seed(repo)
 
-    client = TestClient(create_app(repo=repo, config=cfg, require_token=False))
+    client = TestClient(create_app(repo=repo, config=cfg))
     page = client.get("/")
     assert page.status_code == 200
     assert "\u2014" not in page.text
     assert "&quot;" in page.text
     assert "safeUrl(" in page.text
+    assert "Set Token" not in page.text
 
     listed = client.get("/api/jobs", params={"tier": "strong_fit"})
     assert listed.status_code == 200
@@ -131,9 +129,7 @@ def test_dashboard_scan_sanitizes_errors_and_blocks_concurrent_runs(tmp_path: Pa
         release.wait(timeout=2.0)
         raise RuntimeError("https://api.telegram.org/bot999:SECRET/sendMessage failed")
 
-    client = TestClient(
-        create_app(repo=repo, config=cfg, require_token=False, scan_callback=_slow_failing_scan)
-    )
+    client = TestClient(create_app(repo=repo, config=cfg, scan_callback=_slow_failing_scan))
     first = client.post("/api/scan", headers={"X-Requested-With": "hungrier"})
     assert first.status_code == 200
     assert first.json()["started"] is True
@@ -150,43 +146,3 @@ def test_dashboard_scan_sanitizes_errors_and_blocks_concurrent_runs(tmp_path: Pa
             break
     assert health["last_scan_error"] is not None
     assert "SECRET" not in health["last_scan_error"]
-
-
-def test_dashboard_lan_mode_requires_token(tmp_path: Path) -> None:
-    cfg = _test_config(tmp_path, dashboard_token="secret123")
-    repo = JobRepository(cfg.resolved_db_path())
-    repo.init_schema()
-    _seed(repo)
-
-    client = TestClient(create_app(repo=repo, config=cfg, require_token=True))
-    assert client.get("/api/jobs").status_code == 401
-    assert client.post("/api/scan", headers={"X-Requested-With": "hungrier"}).status_code == 401
-    assert client.get("/api/jobs", headers={"X-Dashboard-Token": "wrong"}).status_code == 401
-
-    ok = client.get("/api/jobs", headers={"X-Dashboard-Token": "secret123"})
-    assert ok.status_code == 200
-    assert len(ok.json()) == 1
-
-
-def test_cli_serve_refuses_lan_without_dashboard_token(tmp_path: Path, monkeypatch) -> None:
-    import shutil
-
-    isolated_cfg = tmp_path / "config"
-    shutil.copytree(Path(__file__).resolve().parents[1] / "config", isolated_cfg)
-    (isolated_cfg / "profile.yaml").unlink(missing_ok=True)
-    monkeypatch.delenv("DASHBOARD_TOKEN", raising=False)
-
-    runner = CliRunner()
-    result = runner.invoke(
-        cli_app,
-        [
-            "serve",
-            "--lan",
-            "--config-dir",
-            str(isolated_cfg),
-            "--profile-path",
-            str(isolated_cfg / "profile.example.yaml"),
-        ],
-    )
-    assert result.exit_code != 0
-    assert "DASHBOARD_TOKEN" in result.output

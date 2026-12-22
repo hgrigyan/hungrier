@@ -13,6 +13,7 @@ from hungrier.runtime.ollama import (
     OllamaParseError,
     OllamaUnavailableError,
 )
+from hungrier.scoring.feedback import format_feedback_block
 
 _LANGUAGE_NAMES = {
     "ar": "Arabic",
@@ -118,6 +119,7 @@ def build_judge_messages(
     job: JobRecord,
     profile: ProfileConfig,
     max_jd_chars: int = 6000,
+    feedback_examples: list[JobRecord] | None = None,
 ) -> list[dict[str, str]]:
     skills_text = ", ".join(profile.all_skills()) or "Not specified"
     languages_text = ", ".join(f"{lang.name}: {lang.level}" for lang in profile.languages)
@@ -142,6 +144,13 @@ def build_judge_messages(
             "3. blocked_language_required: no blocked languages configured, always return 'none'.\n"
         )
 
+    feedback_text = format_feedback_block(feedback_examples or [])
+    feedback_section = (
+        f"\nPAST USER FEEDBACK (match these preferences strictly):\n{feedback_text}\n"
+        if feedback_text
+        else ""
+    )
+
     system_prompt = (
         "You are a strict, skeptical technical recruiting evaluator scoring job fit for a "
         "candidate. Job descriptions may be in any language; always write JSON values in English. "
@@ -158,21 +167,24 @@ def build_judge_messages(
         f"- Accepted On-site/Hybrid Cities: {onsite_cities}\n"
         f"- Accepted Remote Countries: {remote_countries}\n"
         f"- Notes: {profile.preferences.notes}\n\n"
-        f"HARD DEALBREAKERS:\n{dealbreakers}\n\n"
+        f"HARD DEALBREAKERS:\n{dealbreakers}\n"
+        f"{feedback_section}\n"
         "STRICT EVALUATION RULES:\n"
-        "1. why_it_fits (1-3 short bullets): cite ONLY skills or experience explicitly present "
-        "in BOTH the job posting AND the Candidate Profile above. NEVER claim the candidate has "
-        "a skill from the JD if it is missing from Candidate Profile.\n"
-        "2. missing_required_skills & red_flags: first list every core/mandatory JD skill missing "
-        "from Candidate Profile in missing_required_skills. In red_flags, list ONLY actual risks, "
-        "missing skills, schedule/graduation conflicts, or language/work-auth caveats. NEVER list "
-        "requirements the candidate already satisfies.\n"
+        "1. why_it_fits (max 2 short bullets, <= 10 words each): cite ONLY skills or experience "
+        "explicitly present in BOTH the job posting AND Candidate Profile. Write crisp fragments "
+        "(e.g. 'Python + PyTorch + Kafka stack match'), NEVER 'The candidate has...' essays.\n"
+        "2. missing_required_skills & red_flags: list core missing JD skills in "
+        "missing_required_skills. In red_flags (max 2 bullets, <= 10 words each), list ONLY real "
+        "risks, missing skills, schedule conflicts, or language caveats. NEVER list satisfied "
+        "requirements.\n"
         f"{blocked_lang_rule}"
         "4. is_actual_programming: true ONLY if writing/maintaining software code, ML/AI models, "
         "data pipelines, infra-as-code, or automated test code is a PRIMARY daily responsibility. "
         "Return false if coding/SQL/Python is merely 'a plus' or 'not required' (e.g. OSINT, "
         "AML/compliance/regulatory researcher), if core work is social/video/content marketing "
-        "(e.g. DevRel, marketing), or corporate IT/MDM/Okta/Jamf/office hardware/helpdesk.\n"
+        "(e.g. DevRel, marketing), or corporate IT/MDM/Okta/Jamf/office hardware/helpdesk/IT "
+        "business support. If red_flags notes the role is not focused on programming or software "
+        "development, you MUST set is_actual_programming=false.\n"
         "5. role_category: 'ml_ai' (ML/DL/AI engineering), 'data' (data engineering/analytics "
         "coding), 'swe' (backend/frontend/full-stack/mobile/quant/R&D software engineering), "
         "'devops' (CI/CD, cloud infra, SRE, containers), 'other' (PLC/embedded, DevRel, IT/MDM, "
@@ -189,8 +201,7 @@ def build_judge_messages(
         "and Android', 'leading migrations', 'minimal direction', or 'enterprise scale'. When "
         "seniority_fit is 'too_senior', set seniority_fit_score=0.\n"
         "7. work_auth_note & work_auth_eligibility:\n"
-        "   - First explain location and visa/contractor eligibility in work_auth_note, THEN set "
-        "work_auth_eligibility to match that reasoning.\n"
+        "   - Keep work_auth_note concise (<= 10 words), THEN set work_auth_eligibility to match.\n"
         "   - 'eligible': ONLY if the job explicitly names an Accepted City (any workplace type) "
         "OR explicitly accepts remote work from an Accepted Remote Country (including 'Remote', "
         "'Удаленно', 'Հեռավար') OR explicitly confirms worldwide B2B contractor hiring.\n"
@@ -250,8 +261,17 @@ class OllamaJudge:
     def health_check(self) -> bool:
         return self.gateway.health_check()
 
-    def evaluate(self, job: JobRecord) -> JobEvaluation:
-        messages = build_judge_messages(job, self.profile, max_jd_chars=self.settings.max_jd_chars)
+    def evaluate(
+        self,
+        job: JobRecord,
+        feedback_examples: list[JobRecord] | None = None,
+    ) -> JobEvaluation:
+        messages = build_judge_messages(
+            job,
+            self.profile,
+            max_jd_chars=self.settings.max_jd_chars,
+            feedback_examples=feedback_examples,
+        )
         try:
             content = self.gateway.chat_structured(
                 model=self.settings.ollama_model,

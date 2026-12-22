@@ -8,6 +8,7 @@ from hungrier.config import ProfileConfig, ScoringSettings
 from hungrier.models import JobTier, RunSummary
 from hungrier.runtime.power import is_on_ac_power
 from hungrier.scoring.embeddings import EmbeddingScorer
+from hungrier.scoring.feedback import select_relevant_feedback
 from hungrier.scoring.llm_judge import OllamaJudge, OllamaParseError, OllamaUnavailableError
 from hungrier.scoring.stage0 import evaluate_stage0
 from hungrier.storage.db import JobRepository
@@ -77,9 +78,14 @@ class ScoringPipeline:
             return summary
 
         judge = self._get_judge()
+        feedback_pool = self.repo.list_feedback_examples()
         for job in llm_candidates:
             try:
-                evaluation = judge.evaluate(job)
+                relevant = select_relevant_feedback(job, feedback_pool)
+                if relevant:
+                    evaluation = judge.evaluate(job, feedback_examples=relevant)
+                else:
+                    evaluation = judge.evaluate(job)
             except OllamaUnavailableError as exc:
                 logger.warning("Stopping Stage 2 early: %s", exc)
                 summary.ollama_unavailable = True

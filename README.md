@@ -34,9 +34,10 @@ No external AI API keys. No logged-in LinkedIn automation. No auto-submit.
    uv run hungrier run --dry-run
    ```
 
-## Dashboard remote access
+## Telegram bot & dashboard
 
-`hungrier serve` binds to `127.0.0.1:8765` by default. For phone access over home Wi-Fi, set `DASHBOARD_TOKEN` in `.env` and run `uv run hungrier serve --lan`. For encrypted access on 4G/outside home, connect your laptop and phone with Tailscale and pass `--host <your-tailscale-ip>`.
+* **Interactive Telegram bot:** Job cards include inline `Applied`, `Save`, and `Deny` buttons (with 1-tap deny reasons that feed bounded Top-K few-shot examples back into Ollama). Run `uv run hungrier bot` (or install it as a background logon task via `uv run hungrier install-bot-task`) to handle button taps and commands (`/help`, `/status`, `/top`, `/saved`, `/applied`, `/scan`, `/digest`). Queued taps made while your laptop sleeps also sync automatically on the next hourly run.
+* **Local dashboard:** `uv run hungrier serve` binds to `127.0.0.1:8765` on your laptop for browsing full JDs. For optional future Telegram Mini App access over 4G, expose localhost privately through a Cloudflare Tunnel.
 
 ## Architecture
 
