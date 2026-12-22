@@ -73,6 +73,17 @@ def test_render_mobile_report_is_self_contained_and_escapes_html() -> None:
     assert "Borderline" in html_doc
 
 
+def test_render_mobile_report_blocks_javascript_urls() -> None:
+    bad_job = _make_job(1).model_copy(update={"apply_url": "javascript:alert(1)"})
+    html_doc = render_mobile_report(
+        jobs=[bad_job],
+        report_date="2026-12-22",
+        summary_counts={"strong_fit": 1, "worth_a_shot": 0, "borderline": 0},
+    )
+    assert "javascript:alert(1)" not in html_doc
+    assert "href='#'" in html_doc
+
+
 @respx.mock
 def test_instant_alerts_send_cards_under_threshold_and_batch_over_threshold() -> None:
     msg_route = respx.post("https://api.telegram.org/botTEST/sendMessage").mock(

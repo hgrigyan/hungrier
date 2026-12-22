@@ -21,7 +21,7 @@ from hungrier.models import (
 from hungrier.storage.db import JobRepository
 
 
-def _hayk_preferences() -> PreferencesConfig:
+def _sample_preferences() -> PreferencesConfig:
     return PreferencesConfig(
         accepted_onsite_cities=["Budapest"],
         accepted_remote_countries=["Hungary", "Armenia"],
@@ -71,7 +71,7 @@ def test_location_pre_filter_armenia_and_hungary(
     allowed, _reason = is_location_in_scope(
         location=location,
         workplace_type=workplace_type,
-        preferences=_hayk_preferences(),
+        preferences=_sample_preferences(),
     )
     assert allowed is expected
 
@@ -147,7 +147,7 @@ async def test_greenhouse_lever_ashby_collectors_parse_and_filter() -> None:
         )
     )
 
-    prefs = _hayk_preferences()
+    prefs = _sample_preferences()
     boards = [
         SourceBoardConfig(provider="greenhouse", slug="wise", company="Wise"),
         SourceBoardConfig(provider="lever", slug="superannotate", company="SuperAnnotate"),
@@ -198,7 +198,7 @@ async def test_fetch_all_ats_boards_isolates_single_board_failure() -> None:
         SourceBoardConfig(provider="ashby", slug="seon", company="SEON"),
     ]
     async with httpx.AsyncClient() as client:
-        jobs = await fetch_all_ats_boards(boards, _hayk_preferences(), client)
+        jobs = await fetch_all_ats_boards(boards, _sample_preferences(), client)
     assert len(jobs) == 1
     assert jobs[0].company == "SEON"
 

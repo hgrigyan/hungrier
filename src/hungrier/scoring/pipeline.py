@@ -8,7 +8,7 @@ from hungrier.config import ProfileConfig, ScoringSettings
 from hungrier.models import JobTier, RunSummary
 from hungrier.runtime.power import is_on_ac_power
 from hungrier.scoring.embeddings import EmbeddingScorer
-from hungrier.scoring.llm_judge import OllamaJudge, OllamaUnavailableError
+from hungrier.scoring.llm_judge import OllamaJudge, OllamaParseError, OllamaUnavailableError
 from hungrier.scoring.stage0 import evaluate_stage0
 from hungrier.storage.db import JobRepository
 
@@ -87,6 +87,9 @@ class ScoringPipeline:
                 logger.warning("Stopping Stage 2 early: %s", exc)
                 summary.ollama_unavailable = True
                 break
+            except OllamaParseError as exc:
+                logger.warning("Skipping malformed LLM response for job %s: %s", job.id, exc)
+                continue
 
             self.repo.save_evaluation(job.id, evaluation)
             summary.stage2_scored += 1

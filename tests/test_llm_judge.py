@@ -43,9 +43,9 @@ def _assessment(**overrides) -> LLMJobAssessment:
 def _profile() -> ProfileConfig:
     return ProfileConfig(
         identity=IdentityConfig(
-            name="Hayk",
+            name="Alex",
             location="Budapest, Hungary",
-            work_authorization="Hungarian student residence permit; Armenian citizen.",
+            work_authorization="Student residence permit.",
             graduation="2027-07",
             summary="Final-year BSc CS student focused on ML and data systems.",
         ),

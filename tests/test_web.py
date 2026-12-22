@@ -68,6 +68,8 @@ def test_dashboard_lists_jobs_and_updates_status(tmp_path: Path) -> None:
     page = client.get("/")
     assert page.status_code == 200
     assert "\u2014" not in page.text
+    assert "&quot;" in page.text
+    assert "safeUrl(" in page.text
 
     listed = client.get("/api/jobs", params={"tier": "strong_fit"})
     assert listed.status_code == 200

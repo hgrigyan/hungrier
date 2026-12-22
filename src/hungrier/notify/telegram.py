@@ -4,7 +4,7 @@ import html
 
 import httpx
 
-from hungrier.models import JobRecord, JobTier
+from hungrier.models import JobRecord, JobTier, safe_http_url
 from hungrier.notify.report import render_mobile_report
 
 TELEGRAM_MAX_LEN = 3900
@@ -33,7 +33,7 @@ def format_instant_card(job: JobRecord) -> str:
     company = html.escape(job.company)
     location = html.escape(job.location or "Unspecified")
     source = html.escape(job.source)
-    url = html.escape(job.apply_url, quote=True)
+    url = html.escape(safe_http_url(job.apply_url), quote=True)
     score = job.score if job.score is not None else 0
 
     lines = [
@@ -59,7 +59,7 @@ def _format_digest_line(job: JobRecord) -> str:
     title = html.escape(job.title)
     company = html.escape(job.company)
     location = html.escape(job.location or "Unspecified")
-    url = html.escape(job.apply_url, quote=True)
+    url = html.escape(safe_http_url(job.apply_url), quote=True)
     note = ""
     if job.assessment and job.assessment.why_it_fits:
         note = f"\n  {html.escape(job.assessment.why_it_fits[0])}"
