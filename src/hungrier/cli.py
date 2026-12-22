@@ -16,11 +16,14 @@ from hungrier.collectors.ats import fetch_all_ats_boards
 from hungrier.collectors.linkedin import LinkedInCollector
 from hungrier.config import AppConfig, load_config
 from hungrier.models import JobRecord, JobTier, RunSummary
+from hungrier.notify.bot import TelegramBotHandler
 from hungrier.notify.report import render_mobile_report
-from hungrier.notify.telegram import TelegramNotifier
+from hungrier.notify.telegram import TelegramDeliveryError, TelegramNotifier
 from hungrier.runtime.power import is_on_ac_power
 from hungrier.runtime.scheduler import (
+    DEFAULT_BOT_TASK_NAME,
     DEFAULT_TASK_NAME,
+    install_bot_task,
     install_windows_task,
     should_send_evening_digest,
     uninstall_windows_task,
@@ -139,7 +142,15 @@ def run_cycle(
     skip_linkedin: bool = False,
     skip_ats: bool = False,
     linkedin_limit: int | None = None,
+    drain_telegram: bool = True,
 ) -> RunSummary:
+    notifier = None if (dry_run or no_notify) else _build_notifier(config)
+    if notifier is not None and drain_telegram:
+        try:
+            TelegramBotHandler(config=config, repo=repo, notifier=notifier).drain_pending_updates()
+        except TelegramDeliveryError as exc:
+            logging.getLogger(__name__).warning("Failed to drain Telegram updates: %s", exc)
+
     total, new_count = collect_jobs(
         config=config,
         repo=repo,
@@ -154,7 +165,6 @@ def run_cycle(
 
     now_local = datetime.now()
     today_str = now_local.strftime("%Y-%m-%d")
-    notifier = None if (dry_run or no_notify) else _build_notifier(config)
 
     strong_fits = repo.list_unnotified_strong_fits()
     if strong_fits and notifier is not None:
@@ -350,6 +360,65 @@ def install_task(
 def uninstall_task(
     task_name: Annotated[str, typer.Option(help="Windows Task Scheduler name.")] = (
         DEFAULT_TASK_NAME
+    ),
+) -> None:
+    output = uninstall_windows_task(task_name=task_name)
+    console.print(output)
+
+
+@app.command()
+def bot(
+    config_dir: Annotated[Path, typer.Option(help="Path to config directory.")] = Path("config"),
+    once: Annotated[bool, typer.Option(help="Drain queued updates once and exit.")] = False,
+    verbose: Annotated[bool, typer.Option("--verbose", "-v", help="Show info logs.")] = False,
+) -> None:
+    _configure_logging(verbose)
+    config = load_config(config_dir=config_dir)
+    repo = JobRepository(config.resolved_db_path())
+    repo.init_schema()
+
+    notifier = _build_notifier(config)
+    if notifier is None:
+        console.print("TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID missing in .env.")
+        raise typer.Exit(code=1)
+
+    handler = TelegramBotHandler(
+        config=config,
+        repo=repo,
+        notifier=notifier,
+        scan_fn=lambda: run_cycle(config=config, repo=repo, drain_telegram=False),
+        digest_fn=lambda: _deliver_evening_digest(
+            config,
+            repo,
+            datetime.now().strftime("%Y-%m-%d"),
+            notifier,
+        ),
+    )
+    if once:
+        count = handler.drain_pending_updates()
+        console.print(f"Processed {count} queued Telegram update(s).")
+        return
+
+    console.print("Starting hungrier Telegram bot poller (Ctrl+C to stop)...")
+    handler.run_polling_loop()
+
+
+@app.command("install-bot-task")
+def install_bot_task_cmd(
+    config_dir: Annotated[Path, typer.Option(help="Path to config directory.")] = Path("config"),
+    task_name: Annotated[str, typer.Option(help="Windows Task Scheduler name.")] = (
+        DEFAULT_BOT_TASK_NAME
+    ),
+) -> None:
+    config = load_config(config_dir=config_dir)
+    output = install_bot_task(config.root_dir, task_name=task_name)
+    console.print(output)
+
+
+@app.command("uninstall-bot-task")
+def uninstall_bot_task_cmd(
+    task_name: Annotated[str, typer.Option(help="Windows Task Scheduler name.")] = (
+        DEFAULT_BOT_TASK_NAME
     ),
 ) -> None:
     output = uninstall_windows_task(task_name=task_name)

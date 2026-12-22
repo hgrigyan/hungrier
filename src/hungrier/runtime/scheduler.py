@@ -8,6 +8,7 @@ from pathlib import Path
 from xml.sax.saxutils import escape
 
 DEFAULT_TASK_NAME = "HungrierHourlyRun"
+DEFAULT_BOT_TASK_NAME = "HungrierTelegramBot"
 MAX_LOG_BYTES = 2 * 1024 * 1024
 
 
@@ -26,11 +27,18 @@ def _ps_single_quote(value: str) -> str:
     return "'" + value.replace("'", "''") + "'"
 
 
-def write_hidden_runner_script(project_dir: Path, uv_executable: str) -> Path:
+def _write_hidden_ps_vbs(
+    project_dir: Path,
+    uv_executable: str,
+    ps1_name: str,
+    vbs_name: str,
+    log_name: str,
+    hungrier_subcommand: str,
+) -> Path:
     data_dir = project_dir / "data"
     data_dir.mkdir(parents=True, exist_ok=True)
-    ps1_path = data_dir / "run_hourly.ps1"
-    log_path = data_dir / "hourly.log"
+    ps1_path = data_dir / ps1_name
+    log_path = data_dir / log_name
     ps1_content = (
         f"$projectDir = {_ps_single_quote(str(project_dir))}\n"
         f"$uvExe = {_ps_single_quote(uv_executable)}\n"
@@ -39,11 +47,11 @@ def write_hidden_runner_script(project_dir: Path, uv_executable: str) -> Path:
         "  Move-Item -Force $logFile ($logFile + '.old')\n"
         "}\n"
         "Set-Location -LiteralPath $projectDir\n"
-        "& $uvExe run hungrier run *>> $logFile\n"
+        f"& $uvExe run hungrier {hungrier_subcommand} *>> $logFile\n"
     )
     ps1_path.write_text(ps1_content, encoding="utf-8")
 
-    vbs_path = data_dir / "run_hidden.vbs"
+    vbs_path = data_dir / vbs_name
     escaped_ps1 = str(ps1_path).replace('"', '""')
     ps_cmd = f'powershell.exe -NoProfile -ExecutionPolicy Bypass -File ""{escaped_ps1}""'
     vbs_path.write_text(
@@ -51,6 +59,28 @@ def write_hidden_runner_script(project_dir: Path, uv_executable: str) -> Path:
         encoding="utf-8",
     )
     return vbs_path
+
+
+def write_hidden_runner_script(project_dir: Path, uv_executable: str) -> Path:
+    return _write_hidden_ps_vbs(
+        project_dir=project_dir,
+        uv_executable=uv_executable,
+        ps1_name="run_hourly.ps1",
+        vbs_name="run_hidden.vbs",
+        log_name="hourly.log",
+        hungrier_subcommand="run",
+    )
+
+
+def write_hidden_bot_script(project_dir: Path, uv_executable: str) -> Path:
+    return _write_hidden_ps_vbs(
+        project_dir=project_dir,
+        uv_executable=uv_executable,
+        ps1_name="run_bot.ps1",
+        vbs_name="run_bot_hidden.vbs",
+        log_name="bot.log",
+        hungrier_subcommand="bot",
+    )
 
 
 def build_task_scheduler_xml(runner_script: Path, project_dir: Path) -> str:
@@ -89,13 +119,41 @@ def build_task_scheduler_xml(runner_script: Path, project_dir: Path) -> str:
 """
 
 
-def install_windows_task(project_dir: Path, task_name: str = DEFAULT_TASK_NAME) -> str:
-    uv_path = shutil.which("uv")
-    if not uv_path:
-        raise RuntimeError("Could not locate 'uv' on PATH. Install uv before installing the task.")
-    runner_script = write_hidden_runner_script(project_dir, uv_path)
-    xml = build_task_scheduler_xml(runner_script, project_dir)
+def build_bot_task_xml(runner_script: Path, project_dir: Path) -> str:
+    escaped_script = escape(str(runner_script))
+    escaped_dir = escape(str(project_dir))
+    return f"""<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <Triggers>
+    <LogonTrigger>
+      <Enabled>true</Enabled>
+    </LogonTrigger>
+  </Triggers>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>
+    <RestartOnFailure>
+      <Interval>PT1M</Interval>
+      <Count>999</Count>
+    </RestartOnFailure>
+    <Hidden>true</Hidden>
+    <Enabled>true</Enabled>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>wscript.exe</Command>
+      <Arguments>//B //Nologo "{escaped_script}"</Arguments>
+      <WorkingDirectory>{escaped_dir}</WorkingDirectory>
+    </Exec>
+  </Actions>
+</Task>
+"""
 
+
+def _register_task_xml(task_name: str, xml: str) -> str:
     with tempfile.NamedTemporaryFile(
         mode="w",
         suffix=".xml",
@@ -117,6 +175,25 @@ def install_windows_task(project_dir: Path, task_name: str = DEFAULT_TASK_NAME) 
         return result.stdout.strip() or f"Installed task {task_name}"
     finally:
         xml_path.unlink(missing_ok=True)
+
+
+def _locate_uv() -> str:
+    uv_path = shutil.which("uv")
+    if not uv_path:
+        raise RuntimeError("Could not locate 'uv' on PATH. Install uv before installing the task.")
+    return uv_path
+
+
+def install_windows_task(project_dir: Path, task_name: str = DEFAULT_TASK_NAME) -> str:
+    runner_script = write_hidden_runner_script(project_dir, _locate_uv())
+    xml = build_task_scheduler_xml(runner_script, project_dir)
+    return _register_task_xml(task_name, xml)
+
+
+def install_bot_task(project_dir: Path, task_name: str = DEFAULT_BOT_TASK_NAME) -> str:
+    runner_script = write_hidden_bot_script(project_dir, _locate_uv())
+    xml = build_bot_task_xml(runner_script, project_dir)
+    return _register_task_xml(task_name, xml)
 
 
 def uninstall_windows_task(task_name: str = DEFAULT_TASK_NAME) -> str:

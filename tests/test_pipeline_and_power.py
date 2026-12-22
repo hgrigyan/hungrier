@@ -17,6 +17,7 @@ from hungrier.models import (
     RawJob,
 )
 from hungrier.runtime.scheduler import (
+    build_bot_task_xml,
     build_task_scheduler_xml,
     should_send_evening_digest,
 )
@@ -295,3 +296,13 @@ def test_build_task_scheduler_xml_enables_catchup_and_battery_scraping(tmp_path:
     assert "<StartWhenAvailable>true</StartWhenAvailable>" in xml
     assert "<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>" in xml
     assert "<Interval>PT1H</Interval>" in xml
+
+
+def test_build_bot_task_xml_uses_logon_trigger_and_no_timeout(tmp_path: Path) -> None:
+    xml = build_bot_task_xml(
+        runner_script=tmp_path / "run_bot_hidden.vbs",
+        project_dir=tmp_path,
+    )
+    assert "<LogonTrigger>" in xml
+    assert "<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>" in xml
+    assert "<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>" in xml
