@@ -20,6 +20,7 @@ from hungrier.runtime.scheduler import (
     build_bot_task_xml,
     build_task_scheduler_xml,
     should_send_evening_digest,
+    write_hidden_bot_script,
 )
 from hungrier.scoring.llm_judge import OllamaUnavailableError
 from hungrier.scoring.pipeline import ScoringPipeline
@@ -299,10 +300,14 @@ def test_build_task_scheduler_xml_enables_catchup_and_battery_scraping(tmp_path:
 
 
 def test_build_bot_task_xml_uses_logon_trigger_and_no_timeout(tmp_path: Path) -> None:
+    vbs_path = write_hidden_bot_script(tmp_path, "uv")
+    assert ", 0, True" in vbs_path.read_text(encoding="utf-8")
     xml = build_bot_task_xml(
-        runner_script=tmp_path / "run_bot_hidden.vbs",
+        runner_script=vbs_path,
         project_dir=tmp_path,
+        user_id="HOST\\tester",
     )
     assert "<LogonTrigger>" in xml
+    assert "<UserId>HOST\\tester</UserId>" in xml
     assert "<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>" in xml
     assert "<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>" in xml
