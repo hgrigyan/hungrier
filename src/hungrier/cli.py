@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import time
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated
 
@@ -14,10 +15,18 @@ from rich.table import Table
 from hungrier.collectors.ats import fetch_all_ats_boards
 from hungrier.collectors.linkedin import LinkedInCollector
 from hungrier.config import AppConfig, load_config
-from hungrier.models import JobRecord
-from hungrier.scoring.embeddings import EmbeddingScorer
+from hungrier.models import JobRecord, JobTier, RunSummary
+from hungrier.notify.report import render_mobile_report
+from hungrier.notify.telegram import TelegramNotifier
+from hungrier.runtime.power import is_on_ac_power
+from hungrier.runtime.scheduler import (
+    DEFAULT_TASK_NAME,
+    install_windows_task,
+    should_send_evening_digest,
+    uninstall_windows_task,
+)
 from hungrier.scoring.llm_judge import OllamaJudge
-from hungrier.scoring.stage0 import evaluate_stage0
+from hungrier.scoring.pipeline import ScoringPipeline
 from hungrier.storage.db import JobRepository
 
 app = typer.Typer(
@@ -32,6 +41,26 @@ def _configure_logging(verbose: bool) -> None:
     logging.basicConfig(
         level=logging.INFO if verbose else logging.WARNING,
         format="%(levelname)s %(name)s: %(message)s",
+    )
+
+
+def _tier_counts(jobs: list[JobRecord]) -> dict[str, int]:
+    return {
+        "strong_fit": sum(1 for j in jobs if j.tier == JobTier.STRONG_FIT),
+        "worth_a_shot": sum(1 for j in jobs if j.tier == JobTier.WORTH_A_SHOT),
+        "borderline": sum(1 for j in jobs if j.tier == JobTier.BORDERLINE),
+    }
+
+
+def _build_notifier(config: AppConfig) -> TelegramNotifier | None:
+    token = config.secrets.telegram_bot_token.strip()
+    chat_id = config.secrets.telegram_chat_id.strip()
+    if not token or not chat_id:
+        return None
+    return TelegramNotifier(
+        bot_token=token,
+        chat_id=chat_id,
+        flood_threshold=config.settings.notifications.instant_flood_threshold,
     )
 
 
@@ -67,6 +96,74 @@ def collect_jobs(
     return len(raw_jobs), new_count
 
 
+def run_cycle(
+    config: AppConfig,
+    repo: JobRepository,
+    force_llm: bool = False,
+    dry_run: bool = False,
+    no_notify: bool = False,
+    skip_linkedin: bool = False,
+    skip_ats: bool = False,
+    linkedin_limit: int | None = None,
+) -> RunSummary:
+    total, new_count = collect_jobs(
+        config=config,
+        repo=repo,
+        include_linkedin=not skip_linkedin,
+        include_ats=not skip_ats,
+        linkedin_limit=linkedin_limit,
+    )
+    pipeline = ScoringPipeline(repo=repo, profile=config.profile, settings=config.settings.scoring)
+    summary = pipeline.run(force_llm=force_llm)
+    summary.collected_total = total
+    summary.collected_new = new_count
+
+    now_local = datetime.now()
+    today_str = now_local.strftime("%Y-%m-%d")
+    notifier = None if (dry_run or no_notify) else _build_notifier(config)
+
+    strong_fits = repo.list_unnotified_strong_fits()
+    if strong_fits and notifier is not None:
+        summary.instant_sent = notifier.send_instant_alerts(strong_fits, report_date=today_str)
+        repo.mark_instant_notified([j.id for j in strong_fits])
+
+    last_digest_date = repo.get_state("last_digest_date")
+    if (
+        not summary.deferred_on_battery
+        and not summary.ollama_unavailable
+        and should_send_evening_digest(
+            now_local,
+            config.settings.schedule.digest_hour,
+            last_digest_date,
+        )
+    ):
+        since_iso = repo.get_state("last_digest_at")
+        digest_jobs = repo.list_digest_candidates(since_iso=since_iso)
+        all_visible = repo.list_report_jobs_since(since_iso=since_iso)
+        counts = _tier_counts(all_visible)
+
+        reports_dir = config.resolved_reports_dir()
+        reports_dir.mkdir(parents=True, exist_ok=True)
+        report_html = render_mobile_report(all_visible, today_str, counts)
+        (reports_dir / f"hungrier_digest_{today_str}.html").write_text(
+            report_html, encoding="utf-8"
+        )
+
+        if notifier is not None:
+            notifier.send_evening_digest(
+                digest_jobs=digest_jobs,
+                all_visible_jobs=all_visible,
+                report_date=today_str,
+                summary_counts=counts,
+            )
+            repo.set_state("last_digest_date", today_str)
+            repo.set_state("last_digest_at", datetime.now(UTC).isoformat())
+            summary.digest_sent = True
+
+    repo.set_state("last_run_at", datetime.now(UTC).isoformat())
+    return summary
+
+
 @app.callback()
 def main() -> None:
     pass
@@ -84,9 +181,11 @@ def status(
     pending_score = repo.count_pending_scoring()
     last_li = repo.get_state("last_linkedin_ok_at") or "never"
     last_digest = repo.get_state("last_digest_date") or "never"
+    power_state = "AC" if is_on_ac_power() else "Battery"
     console.print(
         f"Total jobs: {len(all_jobs)} | Pending Stage 0: {pending_s0} | "
-        f"Pending scoring: {pending_score} | Last LinkedIn: {last_li} | Last digest: {last_digest}"
+        f"Pending scoring: {pending_score} | Power: {power_state} | "
+        f"Last LinkedIn: {last_li} | Last digest: {last_digest}"
     )
 
 
@@ -112,19 +211,7 @@ def collect(
         include_ats=not skip_ats,
         linkedin_limit=limit,
     )
-
     console.print(f"Collected {total} in-scope listings ({new_count} new saved to SQLite).")
-    recent = repo.query_jobs(limit=10)
-    if recent:
-        table = Table(title="Latest Saved Jobs (sample of 10)")
-        table.add_column("ID", style="dim")
-        table.add_column("Source")
-        table.add_column("Company")
-        table.add_column("Title")
-        table.add_column("Location")
-        for item in recent:
-            table.add_row(str(item.id), item.source, item.company, item.title, item.location)
-        console.print(table)
 
 
 @app.command()
@@ -132,7 +219,8 @@ def score(
     config_dir: Annotated[Path, typer.Option(help="Path to config directory.")] = Path("config"),
     stage1_only: Annotated[
         bool, typer.Option(help="Run Stage 0 and Stage 1 embeddings only.")
-    ] = True,
+    ] = False,
+    force_llm: Annotated[bool, typer.Option(help="Run GPU scoring even on battery.")] = False,
     verbose: Annotated[bool, typer.Option("--verbose", "-v", help="Show info logs.")] = False,
 ) -> None:
     _configure_logging(verbose)
@@ -140,60 +228,130 @@ def score(
     repo = JobRepository(config.resolved_db_path())
     repo.init_schema()
 
-    pending_s0 = repo.list_pending_stage0()
-    s0_passed = 0
-    s0_rejected = 0
-    for job in pending_s0:
-        res = evaluate_stage0(job, config.profile.preferences)
-        repo.save_stage0(job.id, res)
-        if res.passed:
-            s0_passed += 1
-        else:
-            s0_rejected += 1
-    console.print(f"Stage 0: {s0_passed} passed, {s0_rejected} rejected.")
+    pipeline = ScoringPipeline(repo=repo, profile=config.profile, settings=config.settings.scoring)
+    summary = pipeline.run(force_llm=force_llm, stage1_only=stage1_only)
+    console.print(
+        f"Stage 0: +{summary.stage0_passed}/-{summary.stage0_rejected} | "
+        f"Stage 1: +{summary.stage1_passed}/-{summary.stage1_rejected} | "
+        f"Stage 2: {summary.stage2_scored} scored "
+        f"(Strong: {summary.strong_fits}, Shot: {summary.worth_a_shot}, "
+        f"Borderline: {summary.borderline}, Reject: {summary.rejected})"
+    )
+    if summary.deferred_on_battery:
+        console.print("On battery: GPU scoring deferred until plugged into AC power.")
+    if summary.ollama_unavailable:
+        console.print("Ollama unreachable: remaining jobs kept pending.")
 
-    candidates = [j for j in repo.list_pending_scoring() if j.embedding_passed is None]
-    if not candidates:
-        console.print("No pending jobs for Stage 1 embeddings.")
-        return
+    top_scored = repo.query_jobs(limit=15)
+    scored_only = [j for j in top_scored if j.score is not None]
+    if scored_only:
+        table = Table(title="Top Scored Jobs")
+        table.add_column("ID", style="dim")
+        table.add_column("Tier")
+        table.add_column("Score")
+        table.add_column("Company")
+        table.add_column("Title")
+        table.add_column("Location")
+        for item in scored_only:
+            table.add_row(
+                str(item.id),
+                item.tier.value if item.tier else "-",
+                f"{item.score}%",
+                item.company,
+                item.title,
+                item.location,
+            )
+        console.print(table)
 
-    scorer = EmbeddingScorer(config.profile, config.settings.scoring)
-    scored = scorer.score_jobs(candidates)
-    scorer.release_memory()
 
-    s1_passed = 0
-    s1_rejected = 0
-    for job_id, emb_result in scored:
-        repo.save_embedding(job_id, emb_result)
-        if emb_result.passed:
-            s1_passed += 1
-        else:
-            s1_rejected += 1
+@app.command()
+def run(
+    config_dir: Annotated[Path, typer.Option(help="Path to config directory.")] = Path("config"),
+    force_llm: Annotated[bool, typer.Option(help="Run GPU scoring even on battery.")] = False,
+    dry_run: Annotated[bool, typer.Option(help="Skip Telegram notifications.")] = False,
+    no_notify: Annotated[bool, typer.Option(help="Disable Telegram notifications.")] = False,
+    skip_linkedin: Annotated[bool, typer.Option(help="Skip LinkedIn guest search.")] = False,
+    skip_ats: Annotated[bool, typer.Option(help="Skip ATS boards.")] = False,
+    limit: Annotated[
+        int | None, typer.Option(help="Override results_wanted per LinkedIn query.")
+    ] = None,
+    verbose: Annotated[bool, typer.Option("--verbose", "-v", help="Show info logs.")] = False,
+) -> None:
+    _configure_logging(verbose)
+    config = load_config(config_dir=config_dir)
+    repo = JobRepository(config.resolved_db_path())
+    repo.init_schema()
 
-    console.print(f"Stage 1 (BAAI/bge-m3): {s1_passed} passed, {s1_rejected} dropped.")
-    table = Table(title="Stage 1 Embedding Scores")
-    table.add_column("ID", style="dim")
-    table.add_column("Pass")
-    table.add_column("Pos")
-    table.add_column("Neg")
-    table.add_column("Margin")
-    table.add_column("Company")
-    table.add_column("Title")
-    by_id = {j.id: j for j in candidates}
-    for job_id, emb_result in sorted(scored, key=lambda pair: pair[1].margin, reverse=True)[:20]:
-        job = by_id[job_id]
-        table.add_row(
-            str(job_id),
-            "YES" if emb_result.passed else "NO",
-            f"{emb_result.max_pos_sim:.3f}",
-            f"{emb_result.max_neg_sim:.3f}",
-            f"{emb_result.margin:+.3f}",
-            job.company,
-            job.title,
+    summary = run_cycle(
+        config=config,
+        repo=repo,
+        force_llm=force_llm,
+        dry_run=dry_run,
+        no_notify=no_notify,
+        skip_linkedin=skip_linkedin,
+        skip_ats=skip_ats,
+        linkedin_limit=limit,
+    )
+    console.print(summary.model_dump())
+
+
+@app.command()
+def digest(
+    config_dir: Annotated[Path, typer.Option(help="Path to config directory.")] = Path("config"),
+    dry_run: Annotated[bool, typer.Option(help="Generate HTML report without Telegram.")] = False,
+) -> None:
+    config = load_config(config_dir=config_dir)
+    repo = JobRepository(config.resolved_db_path())
+    repo.init_schema()
+
+    today_str = datetime.now().strftime("%Y-%m-%d")
+    since_iso = repo.get_state("last_digest_at")
+    digest_jobs = repo.list_digest_candidates(since_iso=since_iso)
+    all_visible = repo.list_report_jobs_since(since_iso=since_iso)
+    counts = _tier_counts(all_visible)
+
+    reports_dir = config.resolved_reports_dir()
+    reports_dir.mkdir(parents=True, exist_ok=True)
+    report_path = reports_dir / f"hungrier_digest_{today_str}.html"
+    report_path.write_text(render_mobile_report(all_visible, today_str, counts), encoding="utf-8")
+    console.print(f"Saved report to {report_path} ({len(all_visible)} visible jobs).")
+
+    if not dry_run:
+        notifier = _build_notifier(config)
+        if notifier is None:
+            console.print("TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID missing in .env.")
+            raise typer.Exit(code=1)
+        notifier.send_evening_digest(
+            digest_jobs=digest_jobs,
+            all_visible_jobs=all_visible,
+            report_date=today_str,
+            summary_counts=counts,
         )
-    console.print(table)
-    if not stage1_only:
-        console.print("Stage 2 LLM judge will be wired in Milestone 3.")
+        repo.set_state("last_digest_date", today_str)
+        repo.set_state("last_digest_at", datetime.now(UTC).isoformat())
+        console.print("Evening digest sent to Telegram.")
+
+
+@app.command("install-task")
+def install_task(
+    config_dir: Annotated[Path, typer.Option(help="Path to config directory.")] = Path("config"),
+    task_name: Annotated[str, typer.Option(help="Windows Task Scheduler name.")] = (
+        DEFAULT_TASK_NAME
+    ),
+) -> None:
+    config = load_config(config_dir=config_dir)
+    output = install_windows_task(config.root_dir, task_name=task_name)
+    console.print(output)
+
+
+@app.command("uninstall-task")
+def uninstall_task(
+    task_name: Annotated[str, typer.Option(help="Windows Task Scheduler name.")] = (
+        DEFAULT_TASK_NAME
+    ),
+) -> None:
+    output = uninstall_windows_task(task_name=task_name)
+    console.print(output)
 
 
 @app.command()
@@ -244,8 +402,7 @@ def benchmark(
         t0 = time.perf_counter()
         result = judge.evaluate(job)
         elapsed = time.perf_counter() - t0
-        ok = result.tier.value == item["expected_tier"]
-        if ok:
+        if result.tier.value == item["expected_tier"]:
             matched += 1
         table.add_row(
             item["id"],
