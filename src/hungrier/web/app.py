@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import logging
-import secrets
 import threading
 from collections.abc import Callable
 from pathlib import Path
@@ -38,7 +37,6 @@ def _extract_hostname(host_header: str) -> str:
 def create_app(
     repo: JobRepository,
     config: AppConfig,
-    require_token: bool = False,
     scan_callback: Callable[[], Any] | None = None,
     ollama_gateway: OllamaGateway | None = None,
 ) -> FastAPI:
@@ -51,18 +49,7 @@ def create_app(
     state_lock = threading.Lock()
     scan_state: dict[str, Any] = {"running": False, "last_error": None}
 
-    def _verify_access(
-        request: Request,
-        x_dashboard_token: str | None = Header(default=None),
-    ) -> None:
-        if require_token:
-            expected = config.secrets.dashboard_token.strip()
-            if not expected or not x_dashboard_token:
-                raise HTTPException(status_code=401, detail="Missing or invalid dashboard token.")
-            if not secrets.compare_digest(x_dashboard_token, expected):
-                raise HTTPException(status_code=401, detail="Missing or invalid dashboard token.")
-            return
-
+    def _verify_local_host(request: Request) -> None:
         host = _extract_hostname(request.headers.get("host", ""))
         if host and host not in _LOCAL_HOSTS:
             raise HTTPException(status_code=403, detail="Disallowed Host header.")
@@ -73,15 +60,11 @@ def create_app(
         if x_requested_with != "hungrier":
             raise HTTPException(status_code=403, detail="Missing X-Requested-With header.")
 
-    @app.get("/", response_class=HTMLResponse)
-    def index(request: Request) -> HTMLResponse:
-        if not require_token:
-            host = _extract_hostname(request.headers.get("host", ""))
-            if host and host not in _LOCAL_HOSTS:
-                raise HTTPException(status_code=403, detail="Disallowed Host header.")
+    @app.get("/", response_class=HTMLResponse, dependencies=[Depends(_verify_local_host)])
+    def index() -> HTMLResponse:
         return HTMLResponse(index_html)
 
-    @app.get("/api/jobs", dependencies=[Depends(_verify_access)])
+    @app.get("/api/jobs", dependencies=[Depends(_verify_local_host)])
     def list_jobs(
         tier: str | None = Query(default=None),
         status: str | None = Query(default=None),
@@ -92,7 +75,7 @@ def create_app(
         jobs = repo.query_jobs(tier=tier, status=status, source=source, search=search, limit=limit)
         return [job.model_dump(exclude={"description", "raw_metadata"}) for job in jobs]
 
-    @app.get("/api/jobs/{job_id}", dependencies=[Depends(_verify_access)])
+    @app.get("/api/jobs/{job_id}", dependencies=[Depends(_verify_local_host)])
     def get_job(job_id: int) -> dict[str, Any]:
         job = repo.get_job(job_id)
         if job is None:
@@ -101,7 +84,7 @@ def create_app(
 
     @app.post(
         "/api/jobs/{job_id}/status",
-        dependencies=[Depends(_verify_access), Depends(_verify_mutation_csrf)],
+        dependencies=[Depends(_verify_local_host), Depends(_verify_mutation_csrf)],
     )
     def update_status(job_id: int, body: StatusUpdateRequest) -> dict[str, Any]:
         updated = repo.update_user_status(job_id, body.status, feedback_note=body.feedback_note)
@@ -109,7 +92,7 @@ def create_app(
             raise HTTPException(status_code=404, detail="Job not found.")
         return updated.model_dump()
 
-    @app.get("/api/health", dependencies=[Depends(_verify_access)])
+    @app.get("/api/health", dependencies=[Depends(_verify_local_host)])
     def health() -> dict[str, Any]:
         with state_lock:
             running = bool(scan_state["running"])
@@ -127,7 +110,7 @@ def create_app(
 
     @app.post(
         "/api/scan",
-        dependencies=[Depends(_verify_access), Depends(_verify_mutation_csrf)],
+        dependencies=[Depends(_verify_local_host), Depends(_verify_mutation_csrf)],
     )
     def trigger_scan() -> dict[str, Any]:
         if scan_callback is None:

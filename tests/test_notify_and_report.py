@@ -101,6 +101,11 @@ def test_instant_alerts_send_cards_under_threshold_and_batch_over_threshold() ->
     assert sent_small == 2
     assert msg_route.call_count == 2
     assert doc_route.call_count == 0
+    first_payload = msg_route.calls[0].request.read().decode("utf-8")
+    assert "inline_keyboard" in first_payload
+    assert "act:apply:1" in first_payload
+    assert "act:deny_ask:1" in first_payload
+    assert "Budapest hybrid internship" not in first_payload
 
     msg_route.reset()
     doc_route.reset()
@@ -179,10 +184,11 @@ def test_evening_digest_excludes_instant_pushed_and_applied_from_text_but_keeps_
         summary_counts={"strong_fit": 1, "worth_a_shot": 2, "borderline": 1},
     )
 
-    assert len(sent_texts) == 1
-    assert "Worth Shot Backend Intern" in sent_texts[0]
-    assert "Already Pushed Strong Fit" not in sent_texts[0]
-    assert "Already Applied Role" not in sent_texts[0]
+    assert len(sent_texts) == 2
+    assert "Worth Shot Backend Intern" in sent_texts[1]
+    assert "act:apply:" in sent_texts[1]
+    assert "Already Pushed Strong Fit" not in "".join(sent_texts)
+    assert "Already Applied Role" not in "".join(sent_texts)
     assert len(sent_docs) == 1
     assert b"Already Pushed Strong Fit" in sent_docs[0]
     assert b"Borderline EMEA Dev" in sent_docs[0]

@@ -178,7 +178,6 @@ class SettingsConfig(BaseModel):
 class SecretsConfig(BaseModel):
     telegram_bot_token: str = ""
     telegram_chat_id: str = ""
-    dashboard_token: str = ""
 
 
 class AppConfig(BaseModel):
@@ -233,7 +232,6 @@ def load_config(
     secrets = SecretsConfig(
         telegram_bot_token=os.getenv("TELEGRAM_BOT_TOKEN", ""),
         telegram_chat_id=os.getenv("TELEGRAM_CHAT_ID", ""),
-        dashboard_token=os.getenv("DASHBOARD_TOKEN", ""),
     )
 
     return AppConfig(

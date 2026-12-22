@@ -3,13 +3,37 @@ from __future__ import annotations
 import html
 import time
 from collections.abc import Callable
+from typing import Any
 
 import httpx
 
-from hungrier.models import JobRecord, JobTier, safe_http_url
+from hungrier.models import JobRecord, JobStatus, JobTier, safe_http_url
 from hungrier.notify.report import render_mobile_report
 
 TELEGRAM_MAX_LEN = 3900
+
+_CATEGORY_LABELS = {
+    "ml_ai": "ML/AI",
+    "data": "Data",
+    "swe": "SWE",
+    "devops": "DevOps",
+    "other": "Tech",
+}
+
+_SOURCE_BUTTON_LABELS = {
+    "greenhouse": "Apply on Greenhouse",
+    "lever": "Apply on Lever",
+    "lever_eu": "Apply on Lever",
+    "ashby": "Apply on Ashby",
+    "linkedin": "Open on LinkedIn",
+}
+
+DENY_REASONS = {
+    "not_coding": "Not Coding",
+    "too_senior": "Too Senior",
+    "wrong_loc": "Wrong Loc",
+    "bad_fit": "Bad Fit",
+}
 
 
 class TelegramDeliveryError(RuntimeError):
@@ -49,48 +73,128 @@ def _chunk_lines(lines: list[str], max_len: int = TELEGRAM_MAX_LEN) -> list[str]
     return chunks
 
 
-def format_instant_card(job: JobRecord) -> str:
-    title = html.escape(_truncate(job.title, 180))
-    company = html.escape(_truncate(job.company, 100))
-    location = html.escape(_truncate(job.location or "Unspecified", 100))
-    source = html.escape(job.source)
-    url = html.escape(safe_http_url(job.apply_url), quote=True)
+def format_denied_card(job: JobRecord, reason: str) -> str:
+    title = html.escape(_truncate(job.title, 120))
+    company = html.escape(_truncate(job.company, 80))
+    safe_reason = html.escape(_truncate(reason, 60))
+    return f"❌ <b>DENIED ({safe_reason})</b>\n{title} · {company}"
+
+
+def format_job_card(job: JobRecord) -> str:
+    if job.user_status == JobStatus.BAD_MATCH:
+        return format_denied_card(job, job.feedback_note or "Denied")
+
+    title = html.escape(_truncate(job.title, 150))
+    company = html.escape(_truncate(job.company, 80))
+    location = html.escape(_truncate(job.location or "Unspecified", 80))
+    source_label = html.escape(job.source.replace("_", " ").title())
     score = job.score if job.score is not None else 0
 
+    cat_label = "Tech"
+    if job.assessment is not None:
+        cat_label = _CATEGORY_LABELS.get(job.assessment.role_category, "Tech")
+
+    if job.user_status == JobStatus.APPLIED:
+        header = f"✅ <b>APPLIED · {score}% | {cat_label}</b>"
+    elif job.user_status == JobStatus.SAVED:
+        header = f"⭐ <b>SAVED · {score}% | {cat_label}</b>"
+    elif job.tier == JobTier.STRONG_FIT:
+        header = f"🔥 <b>{score}% | {cat_label}</b>"
+    elif job.tier == JobTier.WORTH_A_SHOT:
+        header = f"📌 <b>{score}% | {cat_label}</b>"
+    else:
+        header = f"🔎 <b>{score}% | {cat_label}</b>"
+
     lines = [
-        f"<b>STRONG FIT ({score}%) - {title}</b>",
-        f"Company: {company} | {location} | {source}",
+        header,
+        f"<b>{title}</b>",
+        f"{company} · {location} · {source_label}",
     ]
+
     if job.assessment is not None:
         if job.assessment.why_it_fits:
-            why = "; ".join(
-                html.escape(_truncate(item, 240)) for item in job.assessment.why_it_fits[:2]
+            bullets = "\n".join(
+                f"• {html.escape(_truncate(item, 140))}" for item in job.assessment.why_it_fits[:2]
             )
-            lines.append(f"Why: {why}")
+            lines.append(f"\n<b>Fit</b>\n{bullets}")
+        if job.assessment.missing_required_skills:
+            missing = ", ".join(
+                html.escape(_truncate(item, 40))
+                for item in job.assessment.missing_required_skills[:4]
+            )
+            lines.append(f"\n<b>Missing:</b> {missing}")
         if job.assessment.red_flags:
-            flags = "; ".join(
-                html.escape(_truncate(item, 200)) for item in job.assessment.red_flags[:2]
+            flags = "\n".join(
+                f"• {html.escape(_truncate(item, 140))}" for item in job.assessment.red_flags[:2]
             )
-            lines.append(f"Flags: {flags}")
-        if job.assessment.work_auth_note:
-            lines.append(f"Work auth: {html.escape(_truncate(job.assessment.work_auth_note, 200))}")
-    lines.append(f'<a href="{url}">Open application</a>')
+            lines.append(f"\n<b>Watch out</b>\n{flags}")
+        if job.assessment.work_auth_eligibility != "eligible" and job.assessment.work_auth_note:
+            note = html.escape(_truncate(job.assessment.work_auth_note, 140))
+            lines.append(f"\n<i>Work auth: {note}</i>")
+
     return _truncate("\n".join(lines), TELEGRAM_MAX_LEN)
 
 
+format_instant_card = format_job_card
+
+
+def build_job_keyboard(job: JobRecord, deny_prompt: bool = False) -> dict[str, Any]:
+    apply_url = safe_http_url(job.apply_url)
+    btn_label = _SOURCE_BUTTON_LABELS.get(job.source, "Open Application")
+    rows: list[list[dict[str, str]]] = []
+    if apply_url != "#":
+        rows.append([{"text": f"{btn_label} ↗", "url": apply_url}])
+
+    if deny_prompt:
+        rows.append(
+            [
+                {"text": "Not Coding", "callback_data": f"act:deny:{job.id}:not_coding"},
+                {"text": "Too Senior", "callback_data": f"act:deny:{job.id}:too_senior"},
+            ]
+        )
+        rows.append(
+            [
+                {"text": "Wrong Loc", "callback_data": f"act:deny:{job.id}:wrong_loc"},
+                {"text": "Bad Fit", "callback_data": f"act:deny:{job.id}:bad_fit"},
+                {"text": "Back", "callback_data": f"act:back:{job.id}"},
+            ]
+        )
+        return {"inline_keyboard": rows}
+
+    if job.user_status in {JobStatus.APPLIED, JobStatus.BAD_MATCH}:
+        rows.append([{"text": "Undo", "callback_data": f"act:undo:{job.id}"}])
+        return {"inline_keyboard": rows}
+
+    if job.user_status == JobStatus.SAVED:
+        rows.append(
+            [
+                {"text": "✓ Applied", "callback_data": f"act:apply:{job.id}"},
+                {"text": "✕ Deny", "callback_data": f"act:deny_ask:{job.id}"},
+            ]
+        )
+        return {"inline_keyboard": rows}
+
+    rows.append(
+        [
+            {"text": "✓ Applied", "callback_data": f"act:apply:{job.id}"},
+            {"text": "★ Save", "callback_data": f"act:save:{job.id}"},
+            {"text": "✕ Deny", "callback_data": f"act:deny_ask:{job.id}"},
+        ]
+    )
+    return {"inline_keyboard": rows}
+
+
 def _format_digest_line(job: JobRecord) -> str:
-    tag = "STRONG" if job.tier == JobTier.STRONG_FIT else "SHOT"
+    tag = "🔥" if job.tier == JobTier.STRONG_FIT else "📌"
     score = job.score if job.score is not None else 0
-    title = html.escape(_truncate(job.title, 140))
-    company = html.escape(_truncate(job.company, 80))
-    location = html.escape(_truncate(job.location or "Unspecified", 80))
+    title = html.escape(_truncate(job.title, 120))
+    company = html.escape(_truncate(job.company, 70))
+    location = html.escape(_truncate(job.location or "Unspecified", 60))
     url = html.escape(safe_http_url(job.apply_url), quote=True)
     note = ""
     if job.assessment and job.assessment.why_it_fits:
-        note = f"\n  {html.escape(_truncate(job.assessment.why_it_fits[0], 220))}"
-    return (
-        f'[{tag} {score}%] <b>{title}</b> at {company} ({location}) <a href="{url}">Apply</a>{note}'
-    )
+        note = f"\n  {html.escape(_truncate(job.assessment.why_it_fits[0], 140))}"
+    return f'{tag} <b>{score}%</b> · <a href="{url}">{title}</a> · {company} ({location}){note}'
 
 
 class TelegramNotifier:
@@ -123,7 +227,7 @@ class TelegramNotifier:
         client: httpx.Client,
         endpoint: str,
         **kwargs,
-    ) -> None:
+    ) -> dict[str, Any]:
         url = f"{self._base_url()}/{endpoint}"
         for attempt in range(2):
             try:
@@ -132,21 +236,30 @@ class TelegramNotifier:
                     self._sleep(1.0)
                     continue
                 resp.raise_for_status()
-                return
+                data = resp.json()
+                return data if isinstance(data, dict) else {}
             except httpx.HTTPError as exc:
                 if attempt == 0 and isinstance(exc, httpx.TransportError):
                     self._sleep(1.0)
                     continue
                 raise self._sanitize_error(endpoint, exc) from None
+        return {}
 
-    def _post_message(self, client: httpx.Client, text: str) -> None:
-        payload = {
+    def _post_message(
+        self,
+        client: httpx.Client,
+        text: str,
+        reply_markup: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {
             "chat_id": self.chat_id,
             "text": text,
             "parse_mode": "HTML",
             "disable_web_page_preview": True,
         }
-        self._send_with_retry(client, "sendMessage", json=payload)
+        if reply_markup is not None:
+            payload["reply_markup"] = reply_markup
+        return self._send_with_retry(client, "sendMessage", json=payload)
 
     def _post_document(
         self,
@@ -159,6 +272,75 @@ class TelegramNotifier:
         files = {"document": (filename, content, "text/html")}
         self._send_with_retry(client, "sendDocument", data=data, files=files)
 
+    def send_text(self, text: str, reply_markup: dict[str, Any] | None = None) -> None:
+        if self._client is not None:
+            self._post_message(self._client, text, reply_markup=reply_markup)
+            return
+        with httpx.Client(timeout=20.0) as client:
+            self._post_message(client, text, reply_markup=reply_markup)
+
+    def send_job_card(self, job: JobRecord) -> None:
+        self.send_text(format_job_card(job), reply_markup=build_job_keyboard(job))
+
+    def edit_message(
+        self,
+        chat_id: str,
+        message_id: int,
+        text: str,
+        reply_markup: dict[str, Any] | None = None,
+    ) -> None:
+        payload: dict[str, Any] = {
+            "chat_id": chat_id,
+            "message_id": message_id,
+            "text": text,
+            "parse_mode": "HTML",
+            "disable_web_page_preview": True,
+        }
+        if reply_markup is not None:
+            payload["reply_markup"] = reply_markup
+        if self._client is not None:
+            self._send_with_retry(self._client, "editMessageText", json=payload)
+            return
+        with httpx.Client(timeout=20.0) as client:
+            self._send_with_retry(client, "editMessageText", json=payload)
+
+    def answer_callback(self, callback_query_id: str, text: str = "") -> None:
+        payload: dict[str, Any] = {"callback_query_id": callback_query_id}
+        if text:
+            payload["text"] = _truncate(text, 180)
+        if self._client is not None:
+            self._send_with_retry(self._client, "answerCallbackQuery", json=payload)
+            return
+        with httpx.Client(timeout=15.0) as client:
+            self._send_with_retry(client, "answerCallbackQuery", json=payload)
+
+    def set_commands(self, commands: list[dict[str, str]]) -> None:
+        payload = {"commands": commands}
+        if self._client is not None:
+            self._send_with_retry(self._client, "setMyCommands", json=payload)
+            return
+        with httpx.Client(timeout=15.0) as client:
+            self._send_with_retry(client, "setMyCommands", json=payload)
+
+    def get_updates(
+        self,
+        offset: int | None = None,
+        timeout: int = 0,
+    ) -> list[dict[str, Any]]:
+        payload: dict[str, Any] = {
+            "timeout": timeout,
+            "allowed_updates": ["message", "callback_query"],
+        }
+        if offset is not None:
+            payload["offset"] = offset
+        if self._client is not None:
+            data = self._send_with_retry(self._client, "getUpdates", json=payload)
+        else:
+            with httpx.Client(timeout=timeout + 15.0) as client:
+                data = self._send_with_retry(client, "getUpdates", json=payload)
+        result = data.get("result")
+        return result if isinstance(result, list) else []
+
     def send_instant_alerts(
         self,
         strong_fits: list[JobRecord],
@@ -170,8 +352,8 @@ class TelegramNotifier:
 
         def _dispatch(client: httpx.Client) -> int:
             if len(strong_fits) > self.flood_threshold:
-                header = f"<b>{len(strong_fits)} strong fits found ({html.escape(report_date)})</b>"
-                lines = [header, *(_format_digest_line(job) for job in strong_fits)]
+                header = f"🔥 <b>{len(strong_fits)} Strong Fits · {html.escape(report_date)}</b>"
+                lines = [header, "", *(_format_digest_line(job) for job in strong_fits)]
                 for chunk in _chunk_lines(lines):
                     self._post_message(client, chunk)
                 report_html = render_mobile_report(
@@ -196,7 +378,11 @@ class TelegramNotifier:
 
             sent_count = 0
             for job in strong_fits:
-                self._post_message(client, format_instant_card(job))
+                self._post_message(
+                    client,
+                    format_job_card(job),
+                    reply_markup=build_job_keyboard(job),
+                )
                 sent_count += 1
                 if on_sent is not None:
                     on_sent(job.id)
@@ -218,19 +404,26 @@ class TelegramNotifier:
         worth_n = summary_counts.get("worth_a_shot", 0)
         border_n = summary_counts.get("borderline", 0)
 
-        lines = [
-            f"<b>hungrier daily digest ({html.escape(report_date)})</b>",
-            f"Strong Fit: {strong_n} | Worth a Shot: {worth_n} | Borderline: {border_n}",
+        header_lines = [
+            f"<b>hungrier · {html.escape(report_date)}</b>",
+            f"🔥 {strong_n} Strong  |  📌 {worth_n} Worth a Shot  |  🔎 {border_n} Borderline",
         ]
-        if digest_jobs:
-            lines.append("")
-            lines.extend(_format_digest_line(job) for job in digest_jobs)
-        else:
-            lines.append("No remaining un-notified matches today.")
+        if not digest_jobs:
+            header_lines.append("\nNo remaining un-notified matches today.")
 
         def _dispatch(client: httpx.Client) -> None:
-            for chunk in _chunk_lines(lines):
-                self._post_message(client, chunk)
+            if len(digest_jobs) > self.flood_threshold:
+                lines = [*header_lines, "", *(_format_digest_line(job) for job in digest_jobs)]
+                for chunk in _chunk_lines(lines):
+                    self._post_message(client, chunk)
+            else:
+                self._post_message(client, "\n".join(header_lines))
+                for job in digest_jobs:
+                    self._post_message(
+                        client,
+                        format_job_card(job),
+                        reply_markup=build_job_keyboard(job),
+                    )
 
             if all_visible_jobs:
                 report_html = render_mobile_report(

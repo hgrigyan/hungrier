@@ -315,6 +315,29 @@ class JobRepository:
             row = conn.execute("SELECT COUNT(*) AS cnt FROM jobs").fetchone()
         return int(row["cnt"]) if row else 0
 
+    def get_status_counts(self) -> dict[str, int]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT user_status, COUNT(*) AS cnt FROM jobs GROUP BY user_status"
+            ).fetchall()
+        return {str(row["user_status"]): int(row["cnt"]) for row in rows}
+
+    def list_feedback_examples(
+        self,
+        limit_denied: int = 30,
+        limit_applied: int = 20,
+    ) -> list[JobRecord]:
+        with self._connect() as conn:
+            denied_rows = conn.execute(
+                "SELECT * FROM jobs WHERE user_status = ? ORDER BY id DESC LIMIT ?",
+                (JobStatus.BAD_MATCH.value, limit_denied),
+            ).fetchall()
+            applied_rows = conn.execute(
+                "SELECT * FROM jobs WHERE user_status = ? ORDER BY id DESC LIMIT ?",
+                (JobStatus.APPLIED.value, limit_applied),
+            ).fetchall()
+        return [self._row_to_record(row) for row in [*denied_rows, *applied_rows]]
+
     def list_pending_stage0(self) -> list[JobRecord]:
         with self._connect() as conn:
             rows = conn.execute(
