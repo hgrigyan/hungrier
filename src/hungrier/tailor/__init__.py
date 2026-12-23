@@ -13,6 +13,14 @@ from hungrier.tailor.bank import (
     SkillGroupEntry,
     load_resume_bank,
 )
+from hungrier.tailor.llm_tailor import (
+    InferredSkillSuggestion,
+    OllamaResumeTailor,
+    TailoredProjectPlan,
+    TailorPlan,
+    ValidationReport,
+    validate_and_sanitize_plan,
+)
 from hungrier.tailor.renderer import (
     PDFConversionError,
     cleanup_expired_resumes,
@@ -23,16 +31,24 @@ from hungrier.tailor.renderer import (
     render_docx,
     sanitize_filename_part,
 )
+from hungrier.tailor.service import ResumeTailorService, TailorResult
 
 __all__ = [
     "ATSAlignmentScore",
     "CourseworkItem",
     "HybridATSScorer",
+    "InferredSkillSuggestion",
     "KNOWN_TECH_TERMS",
+    "OllamaResumeTailor",
     "PDFConversionError",
     "ProjectBankEntry",
     "ResumeBank",
+    "ResumeTailorService",
     "SkillGroupEntry",
+    "TailorPlan",
+    "TailorResult",
+    "TailoredProjectPlan",
+    "ValidationReport",
     "canonicalize_skill",
     "cleanup_expired_resumes",
     "convert_docx_to_pdf",
@@ -44,4 +60,5 @@ __all__ = [
     "load_resume_bank",
     "render_docx",
     "sanitize_filename_part",
+    "validate_and_sanitize_plan",
 ]
