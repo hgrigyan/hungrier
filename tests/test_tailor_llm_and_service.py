@@ -58,9 +58,9 @@ def test_validator_strips_hallucinated_skills_and_detects_prose_violations() -> 
             ),
         ],
         skill_rows={
-            "programming_databases": ["Java", "Python", "Rust"],
-            "data_science_ai": ["PyTorch", "TensorFlow"],
-            "systems_streaming_tools": ["Docker", "JUnit 5", "Kubernetes"],
+            "Programming & Databases": ["Java", "Python", "Docker", "Rust"],
+            "data_science_ai": ["PyTorch", "TensorFlow", "pytest"],
+            "Systems, Streaming & Tools": ["Docker", "JUnit 5", "Kubernetes"],
         },
         changes_summary=["Swapped in Java simulator \u2014 added JUnit 5"],
         suggested_inferred_skills=[
@@ -74,7 +74,9 @@ def test_validator_strips_hallucinated_skills_and_detects_prose_violations() -> 
     assert "\u2014" not in clean.summary
     assert "\u2014" not in clean.changes_summary[0]
     assert "Rust" not in clean.skill_rows["programming_databases"]
+    assert "Docker" not in clean.skill_rows["programming_databases"]
     assert "TensorFlow" not in clean.skill_rows["data_science_ai"]
+    assert "pytest" not in clean.skill_rows["data_science_ai"]
     assert "Kubernetes" not in clean.skill_rows["systems_streaming_tools"]
     assert "JUnit 5" in clean.skill_rows["systems_streaming_tools"]
     assert "Quantum Computing" not in clean.coursework_order
