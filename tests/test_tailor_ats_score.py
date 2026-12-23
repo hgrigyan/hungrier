@@ -62,6 +62,14 @@ def test_extract_jd_keywords_canonicalizes_aliases_and_respects_boundaries() -> 
     assert "Java" in mentioned
     assert "JavaScript" not in mentioned
 
+    seasonal = extract_jd_keywords(
+        "Spring 2027 internship to spark curiosity in Python systems.",
+        bank,
+    )
+    assert "Spring Boot" not in seasonal
+    assert "PySpark" not in seasonal
+    assert "Python" in seasonal
+
 
 def test_hybrid_score_partitions_bank_vs_missing_and_calibrates_semantic_band() -> None:
     repo_config = Path(__file__).resolve().parents[1] / "config"

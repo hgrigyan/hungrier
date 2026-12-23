@@ -157,7 +157,13 @@ def run_cycle(
     notifier = None if (dry_run or no_notify) else _build_notifier(config)
     if notifier is not None and drain_telegram:
         try:
-            TelegramBotHandler(config=config, repo=repo, notifier=notifier).drain_pending_updates()
+            tailor_service = ResumeTailorService(config=config, repo=repo)
+            TelegramBotHandler(
+                config=config,
+                repo=repo,
+                notifier=notifier,
+                tailor_fn=lambda job_id, force: tailor_service.tailor_for_job(job_id, force=force),
+            ).drain_pending_updates()
         except TelegramDeliveryError as exc:
             logging.getLogger(__name__).warning("Failed to drain Telegram updates: %s", exc)
 

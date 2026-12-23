@@ -93,8 +93,8 @@ def _convert_via_word_com(docx_path: Path, pdf_path: Path, timeout_seconds: int)
         f"  $doc = $word.Documents.Open({_ps_single_quote(src)}, $false, $true)\n"
         f"  $doc.SaveAs2({_ps_single_quote(dst)}, 17)\n"
         "} finally {\n"
-        "  if ($doc -ne $null) { $doc.Close($false) | Out-Null }\n"
-        "  if ($word -ne $null) { $word.Quit() | Out-Null }\n"
+        "  if ($doc -ne $null) { try { $doc.Close($false) | Out-Null } catch {} }\n"
+        "  if ($word -ne $null) { try { $word.Quit() | Out-Null } catch {} }\n"
         "}\n"
     )
     try:
@@ -117,6 +117,8 @@ def _convert_via_libreoffice(docx_path: Path, pdf_path: Path, timeout_seconds: i
     soffice = shutil.which("soffice") or shutil.which("libreoffice")
     if not soffice:
         raise PDFConversionError("Neither Microsoft Word nor LibreOffice (soffice) is available.")
+    generated = pdf_path.parent / f"{docx_path.stem}.pdf"
+    generated.unlink(missing_ok=True)
     try:
         result = subprocess.run(
             [
@@ -152,6 +154,7 @@ def convert_docx_to_pdf(
     timeout_seconds: int = 30,
 ) -> Path:
     pdf_path.parent.mkdir(parents=True, exist_ok=True)
+    pdf_path.unlink(missing_ok=True)
     if sys.platform == "win32":
         try:
             _convert_via_word_com(docx_path, pdf_path, timeout_seconds)

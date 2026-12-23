@@ -373,3 +373,57 @@ def test_bot_tailor_button_reply_command_skip_force_and_auth(tmp_path: Path) -> 
         }
     )
     assert "Reply /tailor to a job card" in notifier.sent_texts[-1][0]
+
+
+def test_bot_async_tailor_does_not_block_and_handles_offline_ollama(tmp_path: Path) -> None:
+    import threading
+
+    from hungrier.runtime.ollama import OllamaUnavailableError
+
+    cfg, repo, jid = _setup(tmp_path)
+    notifier = _FakeNotifier()
+    started = threading.Event()
+    release = threading.Event()
+
+    def _blocking_tailor(job_id: int, force: bool):
+        started.set()
+        release.wait(timeout=2.0)
+        raise OllamaUnavailableError("Ollama is offline on your laptop. Start Ollama and retry.")
+
+    handler = TelegramBotHandler(
+        cfg,
+        repo,
+        notifier,
+        tailor_fn=_blocking_tailor,
+        async_tailor=True,
+    )
+    handler.handle_update(
+        {
+            "update_id": 300,
+            "callback_query": {
+                "id": "cb-async-1",
+                "data": f"act:tailor:{jid}",
+                "message": {"message_id": 60, "chat": {"id": 12345}},
+            },
+        }
+    )
+    assert started.wait(timeout=2.0)
+
+    handler.handle_update(
+        {
+            "update_id": 301,
+            "callback_query": {
+                "id": "cb-async-2",
+                "data": f"act:tailor:{jid}",
+                "message": {"message_id": 60, "chat": {"id": 12345}},
+            },
+        }
+    )
+    assert any("Another CV tailoring job is running" in t for t, _ in notifier.sent_texts)
+
+    release.set()
+    for _ in range(40):
+        if any("Ollama is offline" in t for t, _ in notifier.sent_texts):
+            break
+        threading.Event().wait(0.05)
+    assert any("Ollama is offline on your laptop" in t for t, _ in notifier.sent_texts)

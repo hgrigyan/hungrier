@@ -61,7 +61,7 @@ KNOWN_TECH_ALIASES: dict[str, list[str]] = {
     "BigQuery": ["bigquery"],
     "Databricks": ["databricks"],
     "Apache Kafka": ["apache kafka", "kafka"],
-    "PySpark": ["pyspark", "apache spark", "spark"],
+    "PySpark": ["pyspark", "apache spark", "spark sql", "spark streaming"],
     "Hadoop": ["hadoop"],
     "Docker": ["docker"],
     "Kubernetes": ["kubernetes", "k8s"],
@@ -82,7 +82,7 @@ KNOWN_TECH_ALIASES: dict[str, list[str]] = {
     "FastAPI": ["fastapi"],
     "Django": ["django"],
     "Flask": ["flask"],
-    "Spring Boot": ["spring boot", "spring"],
+    "Spring Boot": ["spring boot", "spring framework", "spring mvc"],
     "Node.js": ["node.js", "nodejs"],
     "React": ["react", "reactjs"],
     "Next.js": ["next.js", "nextjs"],
@@ -209,6 +209,7 @@ class HybridATSScorer:
         self.embedding_model = embedding_model
         self.embedding_device = embedding_device
         self._model = model
+        self._owns_model = model is None
 
     def _ensure_model(self) -> Any:
         if self._model is None:
@@ -218,9 +219,16 @@ class HybridATSScorer:
         return self._model
 
     def release_memory(self) -> None:
-        if self._model is not None:
+        if self._owns_model and self._model is not None:
             self._model = None
             gc.collect()
+            try:
+                import torch
+
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+            except Exception:
+                pass
 
     def _cosine_similarity(self, cv_text: str, jd_text: str) -> float:
         model = self._ensure_model()

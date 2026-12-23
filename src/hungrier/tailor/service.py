@@ -8,6 +8,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from hungrier.config import AppConfig
+from hungrier.runtime.ollama import OllamaUnavailableError
 from hungrier.storage.db import JobRepository
 from hungrier.tailor.ats_score import ATSAlignmentScore, HybridATSScorer
 from hungrier.tailor.bank import ResumeBank, load_resume_bank
@@ -92,19 +93,20 @@ class ResumeTailorService:
         self._page_counter = page_counter
 
     def _get_bank(self) -> ResumeBank:
-        if self._bank is None:
-            self._bank = load_resume_bank(self.config.resolved_resume_bank_path())
-        return self._bank
+        if self._bank is not None:
+            return self._bank
+        return load_resume_bank(self.config.resolved_resume_bank_path())
 
     def _get_scorer(self, bank: ResumeBank) -> HybridATSScorer:
-        if self._scorer is None:
-            self._scorer = HybridATSScorer(
-                bank=bank,
-                settings=self.config.settings.tailor,
-                embedding_model=self.config.settings.scoring.embedding_model,
-                embedding_device=self.config.settings.scoring.embedding_device,
-            )
-        return self._scorer
+        if self._scorer is not None:
+            self._scorer.bank = bank
+            return self._scorer
+        return HybridATSScorer(
+            bank=bank,
+            settings=self.config.settings.tailor,
+            embedding_model=self.config.settings.scoring.embedding_model,
+            embedding_device=self.config.settings.scoring.embedding_device,
+        )
 
     def _get_tailor(self) -> OllamaResumeTailor:
         if self._tailor is None:
@@ -171,11 +173,44 @@ class ResumeTailorService:
 
         bank_path = self.config.resolved_resume_bank_path()
         template_path = self.config.resolved_resume_template_path()
+        tailor = self._get_tailor()
+        if hasattr(tailor, "health_check") and not tailor.health_check():
+            raise OllamaUnavailableError(
+                "Ollama is offline on your laptop. Start Ollama and retry."
+            )
+
         bank = self._get_bank()
         scorer = self._get_scorer(bank)
-        tailor = self._get_tailor()
         model_used = model_override or self.config.settings.tailor.ollama_model
 
+        try:
+            return self._tailor_with_scorer(
+                job=job,
+                bank=bank,
+                bank_path=bank_path,
+                template_path=template_path,
+                scorer=scorer,
+                tailor=tailor,
+                force=force,
+                model_override=model_override,
+                model_used=model_used,
+            )
+        finally:
+            scorer.release_memory()
+
+    def _tailor_with_scorer(
+        self,
+        *,
+        job,
+        bank: ResumeBank,
+        bank_path: Path,
+        template_path: Path,
+        scorer: HybridATSScorer,
+        tailor: OllamaResumeTailor,
+        force: bool,
+        model_override: str | None,
+        model_used: str,
+    ) -> TailorResult:
         cache_path = self.config.resolved_resumes_dir() / ".base_cache.json"
         base_text = scorer.get_or_build_base_cv_text(template_path, bank_path, cache_path)
         ats_before = scorer.score_cv_against_job(base_text, job)

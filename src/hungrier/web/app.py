@@ -12,7 +12,7 @@ from pydantic import BaseModel
 
 from hungrier.config import AppConfig
 from hungrier.models import JobStatus
-from hungrier.runtime.ollama import OllamaGateway
+from hungrier.runtime.ollama import OllamaGateway, OllamaUnavailableError
 from hungrier.runtime.power import is_on_ac_power
 from hungrier.storage.db import JobRepository
 
@@ -99,6 +99,11 @@ def create_app(
             raise HTTPException(status_code=409, detail="Another CV tailor run is in progress.")
         try:
             result = tailor_callback(job_id, force)
+        except OllamaUnavailableError:
+            raise HTTPException(
+                status_code=503,
+                detail="Ollama is offline on your laptop. Start Ollama and retry.",
+            ) from None
         except FileNotFoundError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from None
         except Exception as exc:

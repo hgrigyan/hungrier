@@ -18,7 +18,7 @@ from hungrier.notify.telegram import (
     build_job_keyboard,
     format_job_card,
 )
-from hungrier.runtime.ollama import OllamaGateway
+from hungrier.runtime.ollama import OllamaGateway, OllamaUnavailableError
 from hungrier.runtime.power import is_on_ac_power
 from hungrier.storage.db import JobRepository
 
@@ -86,6 +86,7 @@ class TelegramBotHandler:
         scan_fn: Callable[[], RunSummary] | None = None,
         digest_fn: Callable[[], None] | None = None,
         tailor_fn: Callable[[int, bool], Any] | None = None,
+        async_tailor: bool = False,
         ollama_gateway: OllamaGateway | None = None,
         power_fn: Callable[[], bool] = is_on_ac_power,
     ) -> None:
@@ -95,6 +96,7 @@ class TelegramBotHandler:
         self._scan_fn = scan_fn
         self._digest_fn = digest_fn
         self._tailor_fn = tailor_fn
+        self._async_tailor = async_tailor
         self._tailor_lock = threading.Lock()
         self._ollama = ollama_gateway or OllamaGateway(
             host=config.settings.scoring.ollama_host,
@@ -364,35 +366,51 @@ class TelegramBotHandler:
             self.notifier.send_text("Another CV tailoring job is running. Try again in a moment.")
             return
 
-        try:
-            result = self._tailor_fn(job_id, force)
-        except Exception as exc:
-            logger.warning("CV tailoring failed for job %s: %s", job_id, exc)
-            self.notifier.send_text(f"CV tailoring failed: {html.escape(_truncate(str(exc), 200))}")
-            return
-        finally:
-            self._tailor_lock.release()
+        def _execute() -> None:
+            try:
+                result = self._tailor_fn(job_id, force)
+            except OllamaUnavailableError:
+                self.notifier.send_text("Ollama is offline on your laptop. Start Ollama and retry.")
+                return
+            except Exception as exc:
+                logger.warning("CV tailoring failed for job %s: %s", job_id, exc)
+                self.notifier.send_text(
+                    f"CV tailoring failed: {html.escape(_truncate(str(exc), 200))}"
+                )
+                return
+            finally:
+                self._tailor_lock.release()
 
-        if result.status == "generated" and result.pdf_path is not None:
-            self.notifier.send_pdf(result.pdf_path, caption=_format_tailor_caption(result))
-            return
+            if result.status == "generated" and result.pdf_path is not None:
+                self.notifier.send_pdf(result.pdf_path, caption=_format_tailor_caption(result))
+                return
 
-        if result.status in {"skipped_already_strong", "skipped_no_improvement"}:
-            reply_markup = {
-                "inline_keyboard": [
-                    [{"text": "Force Tailor Anyway", "callback_data": f"act:tailor_force:{job_id}"}]
-                ]
-            }
+            if result.status in {"skipped_already_strong", "skipped_no_improvement"}:
+                reply_markup = {
+                    "inline_keyboard": [
+                        [
+                            {
+                                "text": "Force Tailor Anyway",
+                                "callback_data": f"act:tailor_force:{job_id}",
+                            }
+                        ]
+                    ]
+                }
+                self.notifier.send_text(
+                    f"<b>Base CV kept ({result.base_score}% ATS match)</b>\n"
+                    f"{html.escape(result.note or 'No rewrite needed.')}",
+                    reply_markup=reply_markup,
+                )
+                return
+
             self.notifier.send_text(
-                f"<b>Base CV kept ({result.base_score}% ATS match)</b>\n"
-                f"{html.escape(result.note or 'No rewrite needed.')}",
-                reply_markup=reply_markup,
+                f"Could not generate 1-page CV: {html.escape(result.note or result.status)}"
             )
-            return
 
-        self.notifier.send_text(
-            f"Could not generate 1-page CV: {html.escape(result.note or result.status)}"
-        )
+        if self._async_tailor:
+            threading.Thread(target=_execute, daemon=True).start()
+            return
+        _execute()
 
     def _cmd_scan(self) -> None:
         if self._scan_fn is None:
@@ -443,6 +461,7 @@ class TelegramBotHandler:
         return self._process_updates(updates)
 
     def run_polling_loop(self, poll_timeout: int = 25, retry_delay: float = 5.0) -> None:
+        self._async_tailor = True
         try:
             self.notifier.set_commands(BOT_COMMANDS)
         except TelegramDeliveryError as exc:

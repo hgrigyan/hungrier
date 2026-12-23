@@ -235,3 +235,16 @@ def test_dashboard_tailor_endpoint_and_safe_pdf_download(tmp_path: Path) -> None
         inferred_suggestions=[],
     )
     assert client.get(f"/api/jobs/{job_id}/tailor/pdf").status_code == 404
+
+    from hungrier.runtime.ollama import OllamaUnavailableError
+
+    def _offline_tailor(jid: int, force: bool):
+        raise OllamaUnavailableError("Ollama is offline on your laptop. Start Ollama and retry.")
+
+    offline_client = TestClient(create_app(repo=repo, config=cfg, tailor_callback=_offline_tailor))
+    resp_503 = offline_client.post(
+        f"/api/jobs/{job_id}/tailor",
+        headers={"X-Requested-With": "hungrier"},
+    )
+    assert resp_503.status_code == 503
+    assert "Ollama is offline" in resp_503.json()["detail"]

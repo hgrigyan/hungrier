@@ -19,7 +19,7 @@ from hungrier.tailor.bank import ProjectBankEntry, ResumeBank
 logger = logging.getLogger(__name__)
 
 _METRIC_RE = re.compile(
-    r"(?<![A-Za-z0-9])\d+(?:\.\d+)?(?:%|x|k|M|\+|/\d+(?:\.\d+)?)?(?![A-Za-z0-9])",
+    r"(?<![A-Za-z0-9])\d+(?:\.\d+)?(?:[A-Za-z%+/][A-Za-z0-9%+/.-]*)?(?![A-Za-z0-9])",
     re.IGNORECASE,
 )
 _MAX_SUMMARY_CHARS = 360
@@ -71,7 +71,7 @@ def _truncate_clean(text: str, limit: int) -> str:
 
 
 def _extract_metrics(text: str) -> set[str]:
-    return {m.group(0).lower() for m in _METRIC_RE.finditer(text)}
+    return {m.group(0).rstrip(".,;:").lower() for m in _METRIC_RE.finditer(text)}
 
 
 def _allowed_project_metrics(entry: ProjectBankEntry) -> set[str]:

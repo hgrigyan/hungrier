@@ -49,7 +49,7 @@ def test_validator_strips_hallucinated_skills_and_detects_prose_violations() -> 
             TailoredProjectPlan(
                 project_id="java_sim_game",
                 bullets=[
-                    "Built Java engine with JUnit 5 and Terraform serving 999 users.",
+                    "Built Java engine with JUnit 5 and Terraform serving 999 users in 12ms.",
                 ],
             ),
             TailoredProjectPlan(
@@ -84,6 +84,7 @@ def test_validator_strips_hallucinated_skills_and_detects_prose_violations() -> 
     assert any("99%" in v for v in report.prose_violations)
     assert any("Terraform" in v for v in report.prose_violations)
     assert any("999" in v for v in report.prose_violations)
+    assert any("12ms" in v for v in report.prose_violations)
     assert [s.skill for s in clean.suggested_inferred_skills] == ["Maven"]
 
     fallback_plan, _ = validate_and_sanitize_plan(
@@ -355,3 +356,109 @@ def test_service_rejects_regression_when_tailored_scores_lower_than_base(tmp_pat
     result = service.tailor_for_job(jid, force=False)
     assert result.status == "skipped_no_improvement"
     assert result.pdf_path is None
+
+
+def test_service_releases_embedder_reloads_edited_bank_and_handles_offline_ollama(
+    tmp_path: Path,
+) -> None:
+    from hungrier.runtime.ollama import OllamaUnavailableError
+
+    repo_config = Path(__file__).resolve().parents[1] / "config"
+    bank_file = tmp_path / "bank.yaml"
+    bank_file.write_text(
+        (repo_config / "resume_bank.example.yaml").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    cfg = load_config(config_dir=repo_config, profile_path=repo_config / "profile.example.yaml")
+    cfg.settings.db_path = tmp_path / "hungrier.db"
+    cfg.settings.resumes_dir = tmp_path / "resumes"
+    cfg.settings.tailor.bank_path = bank_file
+    cfg.settings.tailor.template_path = repo_config / "resume_template.example.docx"
+    cfg.settings.tailor.skip_threshold = 99
+
+    repo = JobRepository(cfg.resolved_db_path())
+    repo.init_schema()
+    jid, _ = repo.upsert_job(
+        RawJob(
+            source="greenhouse",
+            external_id="gh-live",
+            url="https://example.com/live",
+            apply_url="https://example.com/live",
+            title="Python Backend Intern",
+            company="Wise",
+            location="Budapest",
+            description="Python, FastAPI, Docker.",
+        )
+    )
+
+    class _OfflineTailor:
+        def health_check(self) -> bool:
+            return False
+
+    offline_svc = ResumeTailorService(config=cfg, repo=repo, tailor=_OfflineTailor())
+    try:
+        offline_svc.tailor_for_job(jid)
+        raise AssertionError("Expected OllamaUnavailableError")
+    except OllamaUnavailableError as exc:
+        assert "Ollama is offline" in str(exc)
+
+    released = 0
+    seen_summaries: list[str] = []
+
+    class _SpyScorer(HybridATSScorer):
+        def release_memory(self) -> None:
+            nonlocal released
+            released += 1
+            super().release_memory()
+
+    class _OkTailor:
+        def health_check(self) -> bool:
+            return True
+
+        def generate_plan(self, job, bank, ats_before, locked_text, retry_feedback=""):
+            seen_summaries.append(bank.default_summary)
+            return TailorPlan(
+                target_angle="Backend",
+                summary=bank.default_summary,
+                coursework_order=bank.default_coursework(),
+                selected_projects=[
+                    TailoredProjectPlan(project_id=p.id, bullets=list(p.base_bullets))
+                    for p in bank.default_projects()
+                ],
+                skill_rows=bank.default_skill_rows(),
+                changes_summary=["Matched backend stack"],
+                suggested_inferred_skills=[],
+            )
+
+    def _fake_pdf(docx_path: Path, pdf_path: Path, timeout_seconds: int = 30) -> Path:
+        pdf_path.write_bytes(b"%PDF-1.4")
+        return pdf_path
+
+    spy_scorer = _SpyScorer(
+        bank=load_resume_bank(bank_file),
+        settings=cfg.settings.tailor,
+        model=_ConstantEmbedder(base_cos=0.50, tailored_cos=0.60),
+    )
+    svc = ResumeTailorService(
+        config=cfg,
+        repo=repo,
+        scorer=spy_scorer,
+        tailor=_OkTailor(),
+        pdf_converter=_fake_pdf,
+        page_counter=lambda _p: 1,
+    )
+    svc.tailor_for_job(jid, force=True)
+    assert released == 1
+
+    bank_file.write_text(
+        bank_file.read_text(encoding="utf-8").replace(
+            "Final-year Computer Science student",
+            "Updated Backend CS student",
+        ),
+        encoding="utf-8",
+    )
+    svc.tailor_for_job(jid, force=True)
+    assert released == 2
+    assert "Updated Backend CS student" in seen_summaries[-1]
+    cache_text = (cfg.resolved_resumes_dir() / ".base_cache.json").read_text(encoding="utf-8")
+    assert "Updated Backend CS student" in cache_text
