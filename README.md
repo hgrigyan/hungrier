@@ -69,6 +69,8 @@ Each subsystem lives in its own package under `src/hungrier/`:
 - `runtime`: Ollama gateway, Windows AC power detection, and hidden Task Scheduler XML installers.
 - `web`: Localhost-only FastAPI dashboard with Host allowlisting, CSRF header checks, and path-safe PDF downloads.
 
+See [docs/DECISIONS.md](docs/DECISIONS.md) for the product, ML, and engineering decisions behind the project.
+
 ## Development
 
 ```bash
