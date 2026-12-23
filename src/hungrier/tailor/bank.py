@@ -120,7 +120,14 @@ class ResumeBank(BaseModel):
             else [(p, list(p.base_bullets)) for p in self.default_projects()]
         )
         rendered_projects = [
-            {"header": entry.format_header(), "bullets": list(bullets)}
+            {
+                "header": entry.format_header(),
+                "title": entry.title.strip(),
+                "context": entry.context.strip(),
+                "period": entry.period.strip(),
+                "url": entry.url.strip(),
+                "bullets": list(bullets),
+            }
             for entry, bullets in resolved_projects
         ]
 

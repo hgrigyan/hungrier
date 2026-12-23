@@ -10,8 +10,10 @@ from pathlib import Path
 from typing import Any
 
 from docx import Document
-from docxtpl import DocxTemplate
+from docxtpl import DocxTemplate, RichText
 from pypdf import PdfReader
+
+from hungrier.models import safe_http_url
 
 _JINJA_TAG_RE = re.compile(r"\{\{.*?\}\}|\{%.*?%\}")
 _EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
@@ -58,6 +60,29 @@ def extract_locked_template_text(template_path: Path) -> str:
     return "\n".join(kept)
 
 
+def _build_project_header_richtext(template: DocxTemplate, project: dict[str, Any]) -> RichText:
+    rt = RichText()
+    title = str(project.get("title") or "").strip()
+    context_str = str(project.get("context") or "").strip()
+    period = str(project.get("period") or "").strip()
+    raw_url = str(project.get("url") or "").strip()
+    safe_url = safe_http_url(raw_url) if raw_url else "#"
+
+    if safe_url != "#" and title:
+        display_url = re.sub(r"^https?://(www\.)?", "", safe_url).rstrip("/")
+        rt.add(title, bold=True)
+        rt.add(" (", bold=True)
+        rt.add(display_url, url_id=template.build_url_id(safe_url), bold=True, color="000000")
+        rt.add(")", bold=True)
+        for part in (context_str, period):
+            if part:
+                rt.add(f" | {part}", bold=True)
+        return rt
+
+    rt.add(str(project.get("header") or ""), bold=True)
+    return rt
+
+
 def render_docx(
     template_path: Path,
     context: dict[str, Any],
@@ -70,7 +95,19 @@ def render_docx(
         )
     output_docx.parent.mkdir(parents=True, exist_ok=True)
     template = DocxTemplate(str(template_path))
-    template.render(context, autoescape=True)
+    enriched = dict(context)
+    if isinstance(context.get("projects"), list):
+        enriched_projects = []
+        for idx, proj in enumerate(context["projects"], start=1):
+            if isinstance(proj, dict):
+                copied = dict(proj)
+                copied["header_rt"] = _build_project_header_richtext(template, copied)
+                enriched_projects.append(copied)
+                enriched[f"p{idx}"] = copied
+            else:
+                enriched_projects.append(proj)
+        enriched["projects"] = enriched_projects
+    template.render(enriched, autoescape=True)
     template.save(str(output_docx))
     return output_docx
 

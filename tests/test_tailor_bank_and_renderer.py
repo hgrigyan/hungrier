@@ -57,6 +57,30 @@ def test_render_docx_and_extract_text_preserves_locked_sections(tmp_path: Path) 
     assert "{%" not in text
 
 
+def test_render_docx_creates_real_clickable_hyperlink_for_project_url(tmp_path: Path) -> None:
+    import zipfile
+
+    from docx import Document
+
+    tpl = tmp_path / "tpl.docx"
+    doc = Document()
+    doc.add_paragraph("{%p for project in projects %}")
+    doc.add_paragraph("{{ project.header_rt }}")
+    doc.add_paragraph("{%p endfor %}")
+    doc.save(str(tpl))
+
+    repo_config = Path(__file__).resolve().parents[1] / "config"
+    bank = load_resume_bank(repo_config / "resume_bank.example.yaml")
+    out_docx = tmp_path / "linked.docx"
+    render_docx(tpl, bank.build_render_context(), out_docx)
+
+    with zipfile.ZipFile(out_docx) as zf:
+        rels_xml = zf.read("word/_rels/document.xml.rels").decode("utf-8")
+        doc_xml = zf.read("word/document.xml").decode("utf-8")
+    assert "https://example.com/tastespace" in rels_xml
+    assert "w:hyperlink" in doc_xml
+
+
 def test_cleanup_expired_resumes_deletes_old_files_only(tmp_path: Path) -> None:
     old_dir = tmp_path / "10_old_role"
     fresh_dir = tmp_path / "11_fresh_role"
