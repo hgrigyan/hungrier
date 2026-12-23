@@ -1,0 +1,110 @@
+default_summary: >-
+  Final-year Computer Science student focused on machine learning, backend engineering,
+  and distributed data systems. Hands-on experience with Python, Java, SQL, PyTorch,
+  Docker, and CI/CD pipelines.
+default_coursework_count: 6
+project_slots: 4
+max_skills_per_row: 10
+
+coursework:
+  - name: Deep Learning
+    tags: [ml, ai]
+  - name: Databases
+    tags: [data, backend, swe]
+  - name: Algorithms and Data Structures
+    tags: [swe, backend, ml]
+  - name: Operating Systems
+    tags: [systems, devops, backend]
+  - name: Probability and Statistics
+    tags: [ml, data]
+  - name: Concurrent Programming
+    tags: [backend, swe, systems]
+  - name: Computer Networks
+    tags: [devops, systems, backend]
+
+projects:
+  - id: streaming_anomaly
+    title: Anomaly Detection Pipeline
+    context: Research Project
+    period: 09/2026 - Present
+    url: ""
+    in_base_cv: true
+    pinned: true
+    tags: [ml, data, streaming, devops]
+    skills: [Python, Apache Kafka, Docker, XGBoost, SQL]
+    base_bullets:
+      - Built a Dockerized Apache Kafka ingestion pipeline for real-time behavioral anomaly detection.
+      - Engineered 40 temporal features and benchmarked XGBoost models via walk-forward cross-validation (2.1x PR-AUC lift).
+    extra_facts:
+      - Automated integration tests in GitLab CI/CD and monitored throughput metrics with Grafana.
+
+  - id: recommender_vae
+    title: TasteSpace VAE
+    context: ML Course Project
+    period: 12/2026
+    url: https://example.com/tastespace
+    in_base_cv: true
+    pinned: false
+    tags: [ml, ai, data]
+    skills: [Python, PyTorch, NumPy, Pandas, Scikit-Learn]
+    base_bullets:
+      - Designed a PyTorch Variational Autoencoder on 5M user reviews to model preference uncertainty.
+      - Benchmarked against matrix factorization baselines on temporal splits (0.12 PR-AUC).
+    extra_facts:
+      - Exported lightweight ONNX inference weights for browser evaluation.
+
+  - id: telemetry_analytics
+    title: Race Telemetry Analytics
+    context: Data Science Club
+    period: 09/2026 - 11/2026
+    url: ""
+    in_base_cv: true
+    pinned: false
+    tags: [data, ml, swe]
+    skills: [Python, Pandas, NumPy, pytest]
+    base_bullets:
+      - Engineered unit-tested tire degradation and fuel-burn lap-time features in Python and Pandas.
+    extra_facts:
+      - Wrote pytest unit test suite validating feature edge cases across 20 race datasets.
+
+  - id: image_captioner
+    title: Image Captioning Transformer
+    context: Deep Learning Course
+    period: 05/2026
+    url: ""
+    in_base_cv: true
+    pinned: false
+    tags: [ml, ai]
+    skills: [Python, PyTorch, Transformers, CNNs]
+    base_bullets:
+      - Trained a ResNet-50 encoder and cross-attention Transformer decoder on MS COCO captions (0.45 BLEU-1).
+    extra_facts:
+      - Implemented custom tokenization, early stopping, and quantitative error analysis against BLIP.
+
+  - id: java_sim_game
+    title: Transit Network Simulator
+    context: Software Engineering Course
+    period: 02/2026 - 05/2026
+    url: ""
+    in_base_cv: false
+    pinned: false
+    tags: [swe, backend, devops]
+    skills: [Java, JUnit 5, GitLab CI/CD, Git]
+    base_bullets:
+      - Built a Java simulation engine and desktop UI in a 4-person Agile team with automated GitLab CI/CD builds.
+    extra_facts:
+      - Wrote parameterized JUnit 5 test suites covering core routing logic and state transitions.
+
+skill_groups:
+  - key: programming_databases
+    label: Programming & Databases
+    core: [Python, Java, C, PostgreSQL, SQL]
+    bank: [TypeScript, SQLite, Oracle SQL]
+  - key: data_science_ai
+    label: Data Science & AI
+    core: [PyTorch, NumPy, Pandas, Scikit-Learn, XGBoost, Transformers]
+    bank: [Optuna, Matplotlib, CNNs, VAEs, ONNX]
+  - key: systems_streaming_tools
+    label: Systems, Streaming & Tools
+    core: [Apache Kafka, Docker, Git, GitLab CI/CD, Linux, Bash]
+    bank: [JUnit 5, pytest, FastAPI, REST APIs, Grafana, PySpark]

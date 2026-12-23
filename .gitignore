@@ -10,6 +10,8 @@ build/
 
 .env
 config/profile.yaml
+config/resume_bank.yaml
+config/resume_template.docx
 config/sources.local.yaml
 data/
 *.db

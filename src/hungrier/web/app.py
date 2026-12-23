@@ -7,12 +7,12 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
-from fastapi.responses import HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel
 
 from hungrier.config import AppConfig
 from hungrier.models import JobStatus
-from hungrier.runtime.ollama import OllamaGateway
+from hungrier.runtime.ollama import OllamaGateway, OllamaUnavailableError
 from hungrier.runtime.power import is_on_ac_power
 from hungrier.storage.db import JobRepository
 
@@ -38,6 +38,7 @@ def create_app(
     repo: JobRepository,
     config: AppConfig,
     scan_callback: Callable[[], Any] | None = None,
+    tailor_callback: Callable[[int, bool], Any] | None = None,
     ollama_gateway: OllamaGateway | None = None,
 ) -> FastAPI:
     app = FastAPI(title="hungrier")
@@ -47,6 +48,7 @@ def create_app(
         timeout_seconds=config.settings.scoring.ollama_timeout_seconds,
     )
     state_lock = threading.Lock()
+    tailor_lock = threading.Lock()
     scan_state: dict[str, Any] = {"running": False, "last_error": None}
 
     def _verify_local_host(request: Request) -> None:
@@ -80,7 +82,57 @@ def create_app(
         job = repo.get_job(job_id)
         if job is None:
             raise HTTPException(status_code=404, detail="Job not found.")
-        return job.model_dump()
+        payload = job.model_dump()
+        payload["latest_tailor"] = repo.get_latest_tailored_resume(job_id)
+        return payload
+
+    @app.post(
+        "/api/jobs/{job_id}/tailor",
+        dependencies=[Depends(_verify_local_host), Depends(_verify_mutation_csrf)],
+    )
+    def tailor_job(job_id: int, force: bool = Query(default=False)) -> dict[str, Any]:
+        if tailor_callback is None:
+            raise HTTPException(status_code=503, detail="CV tailoring is not configured.")
+        if repo.get_job(job_id) is None:
+            raise HTTPException(status_code=404, detail="Job not found.")
+        if not tailor_lock.acquire(blocking=False):
+            raise HTTPException(status_code=409, detail="Another CV tailor run is in progress.")
+        try:
+            result = tailor_callback(job_id, force)
+        except OllamaUnavailableError:
+            raise HTTPException(
+                status_code=503,
+                detail="Ollama is offline on your laptop. Start Ollama and retry.",
+            ) from None
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+        except Exception as exc:
+            logger.exception("Dashboard CV tailoring failed")
+            raise HTTPException(
+                status_code=500,
+                detail=f"Tailoring failed ({type(exc).__name__}). Check logs.",
+            ) from None
+        finally:
+            tailor_lock.release()
+        payload = result.model_dump(mode="json")
+        if result.status == "generated" and result.pdf_path is not None:
+            payload["pdf_url"] = f"/api/jobs/{job_id}/tailor/pdf"
+        return payload
+
+    @app.get("/api/jobs/{job_id}/tailor/pdf", dependencies=[Depends(_verify_local_host)])
+    def download_tailored_pdf(job_id: int) -> FileResponse:
+        record = repo.get_latest_tailored_resume(job_id)
+        if record is None or record.get("status") != "generated" or not record.get("pdf_path"):
+            raise HTTPException(status_code=404, detail="No active tailored PDF for this job.")
+        pdf_path = Path(str(record["pdf_path"])).resolve()
+        resumes_root = config.resolved_resumes_dir().resolve()
+        if not pdf_path.is_relative_to(resumes_root) or not pdf_path.is_file():
+            raise HTTPException(status_code=404, detail="Tailored PDF not found or expired.")
+        return FileResponse(
+            path=pdf_path,
+            media_type="application/pdf",
+            filename=pdf_path.name,
+        )
 
     @app.post(
         "/api/jobs/{job_id}/status",

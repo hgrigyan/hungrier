@@ -1,0 +1,207 @@
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import subprocess
+import sys
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from docx import Document
+from docxtpl import DocxTemplate
+from pypdf import PdfReader
+
+_JINJA_TAG_RE = re.compile(r"\{\{.*?\}\}|\{%.*?%\}")
+_EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
+_PHONE_RE = re.compile(r"(?<!/)\+\d[\d\s\-()]{7,}\d|\b\d{3}[\s\-]\d{3}[\s\-]\d{4}\b")
+_SAFE_SLUG_RE = re.compile(r"[^A-Za-z0-9]+")
+
+
+class PDFConversionError(RuntimeError):
+    pass
+
+
+def sanitize_filename_part(value: str, limit: int = 32) -> str:
+    cleaned = _SAFE_SLUG_RE.sub("_", (value or "").strip()).strip("_")
+    if not cleaned:
+        return "item"
+    return cleaned[:limit].rstrip("_") or "item"
+
+
+def extract_docx_text(docx_path: Path) -> str:
+    doc = Document(str(docx_path))
+    lines: list[str] = []
+    for paragraph in doc.paragraphs:
+        text = paragraph.text.strip()
+        if text:
+            lines.append(text)
+    for table in doc.tables:
+        for row in table.rows:
+            cells = [cell.text.strip() for cell in row.cells if cell.text.strip()]
+            if cells:
+                lines.append(" | ".join(cells))
+    return "\n".join(lines)
+
+
+def extract_locked_template_text(template_path: Path) -> str:
+    raw_lines = extract_docx_text(template_path).splitlines()
+    kept: list[str] = []
+    for line in raw_lines:
+        if "{%" in line:
+            continue
+        cleaned = _JINJA_TAG_RE.sub("", line).strip()
+        if not cleaned or _EMAIL_RE.search(cleaned) or _PHONE_RE.search(cleaned):
+            continue
+        kept.append(cleaned)
+    return "\n".join(kept)
+
+
+def render_docx(
+    template_path: Path,
+    context: dict[str, Any],
+    output_docx: Path,
+) -> Path:
+    if not template_path.exists():
+        raise FileNotFoundError(
+            f"Resume template not found at {template_path}. "
+            "Place your parameterized .docx template at config/resume_template.docx."
+        )
+    output_docx.parent.mkdir(parents=True, exist_ok=True)
+    template = DocxTemplate(str(template_path))
+    template.render(context, autoescape=True)
+    template.save(str(output_docx))
+    return output_docx
+
+
+def _ps_single_quote(value: str) -> str:
+    return "'" + value.replace("'", "''") + "'"
+
+
+def _convert_via_word_com(docx_path: Path, pdf_path: Path, timeout_seconds: int) -> None:
+    src = str(docx_path.resolve())
+    dst = str(pdf_path.resolve())
+    script = (
+        "$ErrorActionPreference = 'Stop'\n"
+        "$word = $null\n"
+        "$doc = $null\n"
+        "try {\n"
+        "  $word = New-Object -ComObject Word.Application\n"
+        "  $word.Visible = $false\n"
+        "  $word.DisplayAlerts = 0\n"
+        f"  $doc = $word.Documents.Open({_ps_single_quote(src)}, $false, $true)\n"
+        f"  $doc.SaveAs2({_ps_single_quote(dst)}, 17)\n"
+        "} finally {\n"
+        "  if ($doc -ne $null) { try { $doc.Close($false) | Out-Null } catch {} }\n"
+        "  if ($word -ne $null) { try { $word.Quit() | Out-Null } catch {} }\n"
+        "}\n"
+    )
+    try:
+        result = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
+            capture_output=True,
+            text=True,
+            timeout=timeout_seconds,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise PDFConversionError(f"Word COM PDF export timed out after {timeout_seconds}s") from exc
+
+    if result.returncode != 0 or not pdf_path.exists():
+        detail = result.stderr.strip() or result.stdout.strip() or "unknown Word COM error"
+        raise PDFConversionError(f"Word COM PDF export failed: {detail}")
+
+
+def _convert_via_libreoffice(docx_path: Path, pdf_path: Path, timeout_seconds: int) -> None:
+    soffice = shutil.which("soffice") or shutil.which("libreoffice")
+    if not soffice:
+        raise PDFConversionError("Neither Microsoft Word nor LibreOffice (soffice) is available.")
+    generated = pdf_path.parent / f"{docx_path.stem}.pdf"
+    generated.unlink(missing_ok=True)
+    try:
+        result = subprocess.run(
+            [
+                soffice,
+                "--headless",
+                "--convert-to",
+                "pdf",
+                "--outdir",
+                str(pdf_path.parent.resolve()),
+                str(docx_path.resolve()),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=timeout_seconds,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise PDFConversionError(
+            f"LibreOffice PDF export timed out after {timeout_seconds}s"
+        ) from exc
+
+    generated = pdf_path.parent / f"{docx_path.stem}.pdf"
+    if result.returncode != 0 or not generated.exists():
+        detail = result.stderr.strip() or result.stdout.strip() or "unknown LibreOffice error"
+        raise PDFConversionError(f"LibreOffice PDF export failed: {detail}")
+    if generated.resolve() != pdf_path.resolve():
+        generated.replace(pdf_path)
+
+
+def convert_docx_to_pdf(
+    docx_path: Path,
+    pdf_path: Path,
+    timeout_seconds: int = 30,
+) -> Path:
+    pdf_path.parent.mkdir(parents=True, exist_ok=True)
+    pdf_path.unlink(missing_ok=True)
+    if sys.platform == "win32":
+        try:
+            _convert_via_word_com(docx_path, pdf_path, timeout_seconds)
+            return pdf_path
+        except PDFConversionError:
+            if shutil.which("soffice") or shutil.which("libreoffice"):
+                _convert_via_libreoffice(docx_path, pdf_path, timeout_seconds)
+                return pdf_path
+            raise
+    _convert_via_libreoffice(docx_path, pdf_path, timeout_seconds)
+    return pdf_path
+
+
+def count_pdf_pages(pdf_path: Path) -> int:
+    reader = PdfReader(str(pdf_path))
+    return len(reader.pages)
+
+
+def cleanup_expired_resumes(
+    resumes_dir: Path,
+    retention_days: int,
+    now: datetime | None = None,
+) -> list[Path]:
+    if retention_days < 0 or not resumes_dir.exists():
+        return []
+
+    now_ts = now.timestamp() if now is not None else datetime.now(UTC).timestamp()
+    cutoff_ts = now_ts - (retention_days * 86400)
+    deleted: list[Path] = []
+
+    for root, dirs, files in os.walk(resumes_dir, topdown=False):
+        root_path = Path(root)
+        for filename in files:
+            if filename.startswith("."):
+                continue
+            file_path = root_path / filename
+            try:
+                if file_path.stat().st_mtime < cutoff_ts:
+                    file_path.unlink(missing_ok=True)
+                    deleted.append(file_path)
+            except OSError:
+                continue
+        for dirname in dirs:
+            dir_path = root_path / dirname
+            try:
+                if not any(dir_path.iterdir()):
+                    dir_path.rmdir()
+            except OSError:
+                continue
+    return deleted

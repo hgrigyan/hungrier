@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import html
 import logging
+import threading
 import time
 from collections.abc import Callable
 from typing import Any
@@ -17,7 +18,7 @@ from hungrier.notify.telegram import (
     build_job_keyboard,
     format_job_card,
 )
-from hungrier.runtime.ollama import OllamaGateway
+from hungrier.runtime.ollama import OllamaGateway, OllamaUnavailableError
 from hungrier.runtime.power import is_on_ac_power
 from hungrier.storage.db import JobRepository
 
@@ -29,9 +30,51 @@ BOT_COMMANDS: list[dict[str, str]] = [
     {"command": "top", "description": "Show top 3 unreviewed matches"},
     {"command": "saved", "description": "List saved jobs"},
     {"command": "applied", "description": "List applied jobs"},
+    {"command": "tailor", "description": "Reply to a job card to build a tailored 1-page CV"},
     {"command": "scan", "description": "Run a job scrape and score cycle now"},
     {"command": "digest", "description": "Send the evening digest and offline report"},
 ]
+
+
+def _extract_job_id_from_markup(reply_markup: dict[str, Any] | None) -> int | None:
+    if not isinstance(reply_markup, dict):
+        return None
+    keyboard = reply_markup.get("inline_keyboard")
+    if not isinstance(keyboard, list):
+        return None
+    for row in keyboard:
+        if not isinstance(row, list):
+            continue
+        for btn in row:
+            data = str(btn.get("callback_data") or "") if isinstance(btn, dict) else ""
+            parts = data.split(":")
+            if len(parts) >= 3 and parts[0] == "act" and parts[2].isdigit():
+                return int(parts[2])
+    return None
+
+
+def _format_tailor_caption(result: Any) -> str:
+    company = html.escape(_truncate(result.company, 60))
+    title = html.escape(_truncate(result.job_title, 80))
+    lines = [
+        f"📄 <b>Tailored CV · {company}</b>",
+        f"{title}",
+        (
+            f"ATS Match: <b>{result.base_score}% -> {result.tailored_score}%</b> "
+            f"(Keywords {result.base_kw_matched}/{result.total_jd_keywords} -> "
+            f"{result.tailored_kw_matched}/{result.total_jd_keywords} | "
+            f"Semantic {result.base_semantic:.2f} -> {result.tailored_semantic:.2f})"
+        ),
+    ]
+    if result.changes:
+        bullets = "\n".join(f"• {html.escape(_truncate(c, 110))}" for c in result.changes[:3])
+        lines.append(f"\n<b>Changes</b>\n{bullets}")
+    if result.inferred_suggestions:
+        inferred = ", ".join(
+            html.escape(_truncate(s.skill, 30)) for s in result.inferred_suggestions[:4]
+        )
+        lines.append(f"\n<i>Verify &amp; add to bank if true: {inferred}</i>")
+    return _truncate("\n".join(lines), 950)
 
 
 class TelegramBotHandler:
@@ -42,6 +85,8 @@ class TelegramBotHandler:
         notifier: TelegramNotifier,
         scan_fn: Callable[[], RunSummary] | None = None,
         digest_fn: Callable[[], None] | None = None,
+        tailor_fn: Callable[[int, bool], Any] | None = None,
+        async_tailor: bool = False,
         ollama_gateway: OllamaGateway | None = None,
         power_fn: Callable[[], bool] = is_on_ac_power,
     ) -> None:
@@ -50,6 +95,9 @@ class TelegramBotHandler:
         self.notifier = notifier
         self._scan_fn = scan_fn
         self._digest_fn = digest_fn
+        self._tailor_fn = tailor_fn
+        self._async_tailor = async_tailor
+        self._tailor_lock = threading.Lock()
         self._ollama = ollama_gateway or OllamaGateway(
             host=config.settings.scoring.ollama_host,
             timeout_seconds=config.settings.scoring.ollama_timeout_seconds,
@@ -182,6 +230,11 @@ class TelegramBotHandler:
             self.notifier.answer_callback(cb_id, f"Denied ({reason_label})")
             return
 
+        if action in {"tailor", "tailor_force"}:
+            self.notifier.answer_callback(cb_id, "Tailoring CV...")
+            self._run_tailor(job_id, force=(action == "tailor_force"))
+            return
+
         self.notifier.answer_callback(cb_id, "Unknown action.")
 
     def _handle_message(self, message: dict[str, Any]) -> None:
@@ -204,6 +257,8 @@ class TelegramBotHandler:
             self._cmd_list_status(JobStatus.SAVED, "Saved Jobs")
         elif command == "/applied":
             self._cmd_list_status(JobStatus.APPLIED, "Applied Jobs")
+        elif command == "/tailor":
+            self._cmd_tailor(message, text)
         elif command == "/scan":
             self._cmd_scan()
         elif command == "/digest":
@@ -260,7 +315,9 @@ class TelegramBotHandler:
             self.notifier.send_text("No unreviewed strong or worth-a-shot matches right now.")
             return
         for job in candidates:
-            self.notifier.send_job_card(job)
+            msg_id = self.notifier.send_job_card(job)
+            if msg_id is not None:
+                self.repo.record_telegram_message(msg_id, job.id)
 
     def _cmd_list_status(self, status: JobStatus, heading: str) -> None:
         jobs = self.repo.query_jobs(status=status.value, limit=25)
@@ -277,6 +334,83 @@ class TelegramBotHandler:
             lines.append(f'• <b>{score}%</b> · <a href="{url}">{title}</a> · {company}')
         for chunk in _chunk_lines(lines):
             self.notifier.send_text(chunk)
+
+    def _cmd_tailor(self, message: dict[str, Any], text: str) -> None:
+        parts = text.split()
+        job_id: int | None = None
+        if len(parts) >= 2 and parts[1].isdigit():
+            job_id = int(parts[1])
+        else:
+            replied = message.get("reply_to_message")
+            if isinstance(replied, dict):
+                replied_id = replied.get("message_id")
+                if isinstance(replied_id, int):
+                    job_id = self.repo.get_job_id_for_telegram_message(replied_id)
+                if job_id is None:
+                    job_id = _extract_job_id_from_markup(replied.get("reply_markup"))
+
+        if job_id is None:
+            self.notifier.send_text(
+                "Reply /tailor to a job card (or tap Tailor CV on any card) to build a tailored CV."
+            )
+            return
+
+        force = "--force" in parts[1:] or "force" in [p.lower() for p in parts[1:]]
+        self._run_tailor(job_id, force=force)
+
+    def _run_tailor(self, job_id: int, force: bool = False) -> None:
+        if self._tailor_fn is None:
+            self.notifier.send_text("CV tailoring is not enabled in this mode.")
+            return
+        if not self._tailor_lock.acquire(blocking=False):
+            self.notifier.send_text("Another CV tailoring job is running. Try again in a moment.")
+            return
+
+        def _execute() -> None:
+            try:
+                result = self._tailor_fn(job_id, force)
+            except OllamaUnavailableError:
+                self.notifier.send_text("Ollama is offline on your laptop. Start Ollama and retry.")
+                return
+            except Exception as exc:
+                logger.warning("CV tailoring failed for job %s: %s", job_id, exc)
+                self.notifier.send_text(
+                    f"CV tailoring failed: {html.escape(_truncate(str(exc), 200))}"
+                )
+                return
+            finally:
+                self._tailor_lock.release()
+
+            if result.status == "generated" and result.pdf_path is not None:
+                self.notifier.send_pdf(result.pdf_path, caption=_format_tailor_caption(result))
+                return
+
+            if result.status in {"skipped_already_strong", "skipped_no_improvement"}:
+                reply_markup = {
+                    "inline_keyboard": [
+                        [
+                            {
+                                "text": "Force Tailor Anyway",
+                                "callback_data": f"act:tailor_force:{job_id}",
+                            }
+                        ]
+                    ]
+                }
+                self.notifier.send_text(
+                    f"<b>Base CV kept ({result.base_score}% ATS match)</b>\n"
+                    f"{html.escape(result.note or 'No rewrite needed.')}",
+                    reply_markup=reply_markup,
+                )
+                return
+
+            self.notifier.send_text(
+                f"Could not generate 1-page CV: {html.escape(result.note or result.status)}"
+            )
+
+        if self._async_tailor:
+            threading.Thread(target=_execute, daemon=True).start()
+            return
+        _execute()
 
     def _cmd_scan(self) -> None:
         if self._scan_fn is None:
@@ -327,6 +461,7 @@ class TelegramBotHandler:
         return self._process_updates(updates)
 
     def run_polling_loop(self, poll_timeout: int = 25, retry_delay: float = 5.0) -> None:
+        self._async_tailor = True
         try:
             self.notifier.set_commands(BOT_COMMANDS)
         except TelegramDeliveryError as exc:

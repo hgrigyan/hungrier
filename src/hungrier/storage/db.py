@@ -68,6 +68,34 @@ CREATE TABLE IF NOT EXISTS app_state (
     value TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS tailored_resumes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    job_id INTEGER NOT NULL,
+    model_used TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL,
+    base_score INTEGER NOT NULL,
+    tailored_score INTEGER NOT NULL,
+    base_kw_matched INTEGER NOT NULL DEFAULT 0,
+    tailored_kw_matched INTEGER NOT NULL DEFAULT 0,
+    total_jd_keywords INTEGER NOT NULL DEFAULT 0,
+    base_semantic REAL NOT NULL DEFAULT 0.0,
+    tailored_semantic REAL NOT NULL DEFAULT 0.0,
+    page_count INTEGER NOT NULL DEFAULT 0,
+    docx_path TEXT,
+    pdf_path TEXT,
+    changes_json TEXT NOT NULL DEFAULT '[]',
+    inferred_suggestions_json TEXT NOT NULL DEFAULT '[]',
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_tailored_resumes_job_id ON tailored_resumes(job_id);
+
+CREATE TABLE IF NOT EXISTS telegram_messages (
+    message_id INTEGER PRIMARY KEY,
+    job_id INTEGER NOT NULL,
+    created_at TEXT NOT NULL
+);
 """
 
 _UNSET: Any = object()
@@ -590,3 +618,131 @@ class JobRepository:
                 params,
             ).fetchall()
         return [self._row_to_record(row) for row in rows]
+
+    def record_telegram_message(self, message_id: int, job_id: int) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO telegram_messages (message_id, job_id, created_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(message_id) DO UPDATE SET
+                    job_id = excluded.job_id,
+                    created_at = excluded.created_at
+                """,
+                (message_id, job_id, _utc_now_iso()),
+            )
+
+    def get_job_id_for_telegram_message(self, message_id: int) -> int | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT job_id FROM telegram_messages WHERE message_id = ?",
+                (message_id,),
+            ).fetchone()
+        return int(row["job_id"]) if row else None
+
+    def save_tailored_resume(
+        self,
+        *,
+        job_id: int,
+        model_used: str,
+        status: str,
+        base_score: int,
+        tailored_score: int,
+        base_kw_matched: int,
+        tailored_kw_matched: int,
+        total_jd_keywords: int,
+        base_semantic: float,
+        tailored_semantic: float,
+        page_count: int,
+        docx_path: str | None,
+        pdf_path: str | None,
+        changes: list[str],
+        inferred_suggestions: list[dict[str, str]],
+    ) -> int:
+        with self._connect() as conn:
+            cursor = conn.execute(
+                """
+                INSERT INTO tailored_resumes (
+                    job_id, model_used, status, base_score, tailored_score,
+                    base_kw_matched, tailored_kw_matched, total_jd_keywords,
+                    base_semantic, tailored_semantic, page_count,
+                    docx_path, pdf_path, changes_json, inferred_suggestions_json, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    job_id,
+                    model_used,
+                    status,
+                    base_score,
+                    tailored_score,
+                    base_kw_matched,
+                    tailored_kw_matched,
+                    total_jd_keywords,
+                    base_semantic,
+                    tailored_semantic,
+                    page_count,
+                    docx_path,
+                    pdf_path,
+                    json.dumps(changes, ensure_ascii=False),
+                    json.dumps(inferred_suggestions, ensure_ascii=False),
+                    _utc_now_iso(),
+                ),
+            )
+            return int(cursor.lastrowid)
+
+    def get_latest_tailored_resume(self, job_id: int) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM tailored_resumes WHERE job_id = ? ORDER BY id DESC LIMIT 1",
+                (job_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        return {
+            "id": int(row["id"]),
+            "job_id": int(row["job_id"]),
+            "model_used": row["model_used"],
+            "status": row["status"],
+            "base_score": int(row["base_score"]),
+            "tailored_score": int(row["tailored_score"]),
+            "base_kw_matched": int(row["base_kw_matched"]),
+            "tailored_kw_matched": int(row["tailored_kw_matched"]),
+            "total_jd_keywords": int(row["total_jd_keywords"]),
+            "base_semantic": float(row["base_semantic"]),
+            "tailored_semantic": float(row["tailored_semantic"]),
+            "page_count": int(row["page_count"]),
+            "docx_path": row["docx_path"],
+            "pdf_path": row["pdf_path"],
+            "changes": json.loads(row["changes_json"]),
+            "inferred_suggestions": json.loads(row["inferred_suggestions_json"]),
+            "created_at": row["created_at"],
+        }
+
+    def mark_expired_resumes(self, expired_paths: list[Path]) -> int:
+        if not expired_paths:
+            return 0
+        normalized = {str(p.resolve()) for p in expired_paths} | {str(p) for p in expired_paths}
+        updated = 0
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT id, docx_path, pdf_path FROM tailored_resumes "
+                "WHERE status = 'generated' AND (pdf_path IS NOT NULL OR docx_path IS NOT NULL)"
+            ).fetchall()
+            for row in rows:
+                pdf_str = row["pdf_path"]
+                docx_str = row["docx_path"]
+                pdf_hit = pdf_str and (
+                    pdf_str in normalized or str(Path(pdf_str).resolve()) in normalized
+                )
+                docx_hit = docx_str and (
+                    docx_str in normalized or str(Path(docx_str).resolve()) in normalized
+                )
+                if pdf_hit or docx_hit:
+                    conn.execute(
+                        "UPDATE tailored_resumes "
+                        "SET status = 'expired', docx_path = NULL, pdf_path = NULL "
+                        "WHERE id = ?",
+                        (int(row["id"]),),
+                    )
+                    updated += 1
+        return updated
