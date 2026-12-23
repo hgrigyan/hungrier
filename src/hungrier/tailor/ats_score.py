@@ -302,10 +302,11 @@ class HybridATSScorer:
         sem_norm = float(np.clip((raw_cos - floor) / (ceil - floor), 0.0, 1.0))
 
         kw_cov = len(matched_in_cv) / len(jd_keywords) if jd_keywords else sem_norm
+        kw_confidence = min(1.0, len(jd_keywords) / 6.0) if jd_keywords else 0.0
+        eff_kw_weight = self.settings.keyword_weight * kw_confidence
+        eff_sem_weight = 1.0 - eff_kw_weight
 
-        blended = (
-            self.settings.keyword_weight * kw_cov + self.settings.semantic_weight * sem_norm
-        ) * 100.0
+        blended = (eff_kw_weight * kw_cov + eff_sem_weight * sem_norm) * 100.0
         score = int(round(max(0.0, min(100.0, blended))))
 
         return ATSAlignmentScore(

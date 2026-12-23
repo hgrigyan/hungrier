@@ -94,6 +94,11 @@ def test_hybrid_score_partitions_bank_vs_missing_and_calibrates_semantic_band() 
     assert abs(result.semantic_norm - 0.50) < 1e-4
     assert result.score == 50
 
+    small_jd = _sample_job("Required skills: Python, Java, C++, Kubernetes.")
+    before_small = scorer.score_cv_against_job("Python and Java developer.", small_jd)
+    after_small = scorer.score_cv_against_job("Python, Java, and C++ developer.", small_jd)
+    assert after_small.score - before_small.score <= 12
+
 
 def test_hybrid_score_handles_zero_jd_keywords_without_division_error() -> None:
     repo_config = Path(__file__).resolve().parents[1] / "config"
