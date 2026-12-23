@@ -164,6 +164,7 @@ class ResumeTailorService:
         job_id: int,
         force: bool = False,
         model_override: str | None = None,
+        on_progress: Callable[[str], None] | None = None,
     ) -> TailorResult:
         self.cleanup_expired()
 
@@ -194,6 +195,7 @@ class ResumeTailorService:
                 force=force,
                 model_override=model_override,
                 model_used=model_used,
+                on_progress=on_progress,
             )
         finally:
             scorer.release_memory()
@@ -210,7 +212,13 @@ class ResumeTailorService:
         force: bool,
         model_override: str | None,
         model_used: str,
+        on_progress: Callable[[str], None] | None = None,
     ) -> TailorResult:
+        def _emit(step: str) -> None:
+            if on_progress is not None:
+                on_progress(step)
+
+        _emit("[1/4] Scoring base CV against job description...")
         cache_path = self.config.resolved_resumes_dir() / ".base_cache.json"
         base_text = scorer.get_or_build_base_cv_text(template_path, bank_path, cache_path)
         ats_before = scorer.score_cv_against_job(base_text, job)
@@ -264,6 +272,10 @@ class ResumeTailorService:
         dropped_skills: list[str] = []
 
         for attempt in range(2):
+            if attempt == 0:
+                _emit(f"[2/4] Generating tailored plan with {model_used}...")
+            else:
+                _emit(f"[2/4] Refining plan with {model_used} (retry)...")
             raw_plan = (
                 tailor.generate_plan(
                     job=job,
@@ -289,6 +301,7 @@ class ResumeTailorService:
                 fallback_on_violation=(attempt == 1),
             )
             dropped_skills = list(report.dropped_skills)
+            _emit("[3/4] Rendering .docx and exporting 1-page PDF...")
             ats_after, pages = self._render_and_score(
                 clean_plan,
                 bank,
@@ -298,6 +311,7 @@ class ResumeTailorService:
                 scorer,
                 job,
             )
+            _emit("[4/4] Verifying 1-page fit and final ATS match...")
             final_plan = clean_plan
 
             if attempt == 0:

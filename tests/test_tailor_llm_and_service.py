@@ -281,8 +281,13 @@ def test_service_retries_once_on_two_page_overflow_and_persists_record(tmp_path:
         page_counter=_page_counter,
     )
 
-    result = service.tailor_for_job(jid)
+    steps: list[str] = []
+    result = service.tailor_for_job(jid, on_progress=steps.append)
     assert result.status == "generated"
+    assert any("[1/4]" in s for s in steps)
+    assert any("[2/4]" in s for s in steps)
+    assert any("[3/4]" in s for s in steps)
+    assert any("[4/4]" in s for s in steps)
     assert result.page_count == 1
     assert len(feedbacks) == 2
     assert "2 page" in feedbacks[1].lower()

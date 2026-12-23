@@ -15,6 +15,7 @@ class _FakeNotifier:
         self.sent_cards: list[int] = []
         self.sent_pdfs: list[tuple[Path, str, dict | None]] = []
         self.edited: list[tuple[str, int, str, dict | None]] = []
+        self.deleted: list[tuple[str, int]] = []
         self.answered: list[tuple[str, str]] = []
         self.commands_set: list[dict[str, str]] = []
 
@@ -47,6 +48,9 @@ class _FakeNotifier:
         reply_markup: dict | None = None,
     ) -> None:
         self.edited.append((chat_id, message_id, text, reply_markup))
+
+    def delete_message(self, chat_id: str, message_id: int) -> None:
+        self.deleted.append((chat_id, message_id))
 
     def answer_callback(self, callback_query_id: str, text: str = "") -> None:
         self.answered.append((callback_query_id, text))
@@ -427,3 +431,49 @@ def test_bot_async_tailor_does_not_block_and_handles_offline_ollama(tmp_path: Pa
             break
         threading.Event().wait(0.05)
     assert any("Ollama is offline on your laptop" in t for t, _ in notifier.sent_texts)
+
+
+def test_bot_tailor_shows_live_progress_and_deletes_status_message(tmp_path: Path) -> None:
+    from hungrier.tailor.service import TailorResult
+
+    cfg, repo, jid = _setup(tmp_path)
+    pdf_file = tmp_path / "CV_Progress.pdf"
+    pdf_file.write_bytes(b"%PDF-1.4")
+    notifier = _FakeNotifier()
+
+    def _progress_tailor(job_id: int, force: bool, on_progress=None) -> TailorResult:
+        if on_progress is not None:
+            on_progress("[1/4] Scoring base CV...")
+            on_progress("[2/4] Generating tailored plan...")
+        return TailorResult(
+            job_id=job_id,
+            job_title="ML Engineering Intern",
+            company="Wise",
+            model_used="qwen3:8b",
+            status="generated",
+            base_score=60,
+            tailored_score=80,
+            base_kw_matched=3,
+            tailored_kw_matched=5,
+            total_jd_keywords=6,
+            base_semantic=0.54,
+            tailored_semantic=0.59,
+            page_count=1,
+            pdf_path=pdf_file,
+            changes=["Updated projects"],
+        )
+
+    handler = TelegramBotHandler(cfg, repo, notifier, tailor_fn=_progress_tailor)
+    handler.handle_update(
+        {
+            "update_id": 400,
+            "message": {"chat": {"id": 12345}, "text": f"/tailor {jid}"},
+        }
+    )
+
+    assert len(notifier.sent_texts) == 1
+    assert "30-90s" in notifier.sent_texts[0][0]
+    assert any("[1/4]" in text for _, _, text, _ in notifier.edited)
+    assert any("[2/4]" in text for _, _, text, _ in notifier.edited)
+    assert len(notifier.sent_pdfs) == 1
+    assert notifier.deleted == [("12345", 101)]
