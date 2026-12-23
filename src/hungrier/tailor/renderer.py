@@ -187,6 +187,8 @@ def cleanup_expired_resumes(
 
     for root, dirs, files in os.walk(resumes_dir, topdown=False):
         root_path = Path(root)
+        if any(part.startswith(".") for part in root_path.relative_to(resumes_dir).parts):
+            continue
         for filename in files:
             if filename.startswith("."):
                 continue

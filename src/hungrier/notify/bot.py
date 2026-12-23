@@ -6,6 +6,7 @@ import logging
 import threading
 import time
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 from hungrier.config import AppConfig
@@ -32,6 +33,7 @@ BOT_COMMANDS: list[dict[str, str]] = [
     {"command": "saved", "description": "List saved jobs"},
     {"command": "applied", "description": "List applied jobs"},
     {"command": "tailor", "description": "Reply to a job card to build a tailored 1-page CV"},
+    {"command": "original", "description": "Send your default 1-page CV PDF"},
     {"command": "scan", "description": "Run a job scrape and score cycle now"},
     {"command": "digest", "description": "Send the evening digest and offline report"},
 ]
@@ -87,6 +89,7 @@ class TelegramBotHandler:
         scan_fn: Callable[[], RunSummary] | None = None,
         digest_fn: Callable[[], None] | None = None,
         tailor_fn: Callable[..., Any] | None = None,
+        original_cv_fn: Callable[[], Path] | None = None,
         async_tailor: bool = False,
         ollama_gateway: OllamaGateway | None = None,
         power_fn: Callable[[], bool] = is_on_ac_power,
@@ -97,6 +100,7 @@ class TelegramBotHandler:
         self._scan_fn = scan_fn
         self._digest_fn = digest_fn
         self._tailor_fn = tailor_fn
+        self._original_cv_fn = original_cv_fn
         self._async_tailor = async_tailor
         self._tailor_lock = threading.Lock()
         self._ollama = ollama_gateway or OllamaGateway(
@@ -260,6 +264,8 @@ class TelegramBotHandler:
             self._cmd_list_status(JobStatus.APPLIED, "Applied Jobs")
         elif command == "/tailor":
             self._cmd_tailor(message, text)
+        elif command == "/original":
+            self._cmd_original()
         elif command == "/scan":
             self._cmd_scan()
         elif command == "/digest":
@@ -451,6 +457,20 @@ class TelegramBotHandler:
             threading.Thread(target=_execute, daemon=True).start()
             return
         _execute()
+
+    def _cmd_original(self) -> None:
+        if self._original_cv_fn is None:
+            self.notifier.send_text("Default CV command is not enabled in this mode.")
+            return
+        try:
+            pdf_path = self._original_cv_fn()
+        except Exception as exc:
+            logger.warning("Failed to build original CV PDF: %s", exc)
+            self.notifier.send_text(
+                f"Failed to load default CV: {html.escape(_truncate(str(exc), 200))}"
+            )
+            return
+        self.notifier.send_pdf(pdf_path, caption="📄 <b>Default CV</b>")
 
     def _cmd_scan(self) -> None:
         if self._scan_fn is None:
