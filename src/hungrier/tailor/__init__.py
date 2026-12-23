@@ -1,3 +1,11 @@
+from hungrier.tailor.ats_score import (
+    KNOWN_TECH_TERMS,
+    ATSAlignmentScore,
+    HybridATSScorer,
+    canonicalize_skill,
+    extract_jd_keywords,
+    find_mentioned_tech_terms,
+)
 from hungrier.tailor.bank import (
     CourseworkItem,
     ProjectBankEntry,
@@ -17,16 +25,22 @@ from hungrier.tailor.renderer import (
 )
 
 __all__ = [
+    "ATSAlignmentScore",
     "CourseworkItem",
+    "HybridATSScorer",
+    "KNOWN_TECH_TERMS",
     "PDFConversionError",
     "ProjectBankEntry",
     "ResumeBank",
     "SkillGroupEntry",
+    "canonicalize_skill",
     "cleanup_expired_resumes",
     "convert_docx_to_pdf",
     "count_pdf_pages",
     "extract_docx_text",
+    "extract_jd_keywords",
     "extract_locked_template_text",
+    "find_mentioned_tech_terms",
     "load_resume_bank",
     "render_docx",
     "sanitize_filename_part",
