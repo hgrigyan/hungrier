@@ -469,3 +469,8 @@ def test_service_releases_embedder_reloads_edited_bank_and_handles_offline_ollam
     assert "Updated Backend CS student" in seen_summaries[-1]
     cache_text = (cfg.resolved_resumes_dir() / ".base_cache.json").read_text(encoding="utf-8")
     assert "Updated Backend CS student" in cache_text
+
+    orig_pdf = svc.get_or_build_original_pdf()
+    assert orig_pdf.exists()
+    assert orig_pdf.suffix == ".pdf"
+    assert svc.get_or_build_original_pdf() == orig_pdf

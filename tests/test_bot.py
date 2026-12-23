@@ -477,3 +477,29 @@ def test_bot_tailor_shows_live_progress_and_deletes_status_message(tmp_path: Pat
     assert any("[2/4]" in text for _, _, text, _ in notifier.edited)
     assert len(notifier.sent_pdfs) == 1
     assert notifier.deleted == [("12345", 101)]
+
+
+def test_bot_original_command_sends_default_cv_pdf_and_ignores_stranger(tmp_path: Path) -> None:
+    cfg, repo, _ = _setup(tmp_path)
+    orig_pdf = tmp_path / "CV_Default.pdf"
+    orig_pdf.write_bytes(b"%PDF-1.4 default")
+    notifier = _FakeNotifier()
+
+    handler = TelegramBotHandler(cfg, repo, notifier, original_cv_fn=lambda: orig_pdf)
+    handler.handle_update(
+        {
+            "update_id": 500,
+            "message": {"chat": {"id": 999999}, "text": "/original"},
+        }
+    )
+    assert notifier.sent_pdfs == []
+
+    handler.handle_update(
+        {
+            "update_id": 501,
+            "message": {"chat": {"id": 12345}, "text": "/original"},
+        }
+    )
+    assert len(notifier.sent_pdfs) == 1
+    assert notifier.sent_pdfs[0][0] == orig_pdf
+    assert any(cmd["command"] == "original" for cmd in BOT_COMMANDS)

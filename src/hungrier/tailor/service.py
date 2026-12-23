@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import logging
 from collections.abc import Callable
 from pathlib import Path
@@ -10,7 +11,7 @@ from pydantic import BaseModel, Field
 from hungrier.config import AppConfig
 from hungrier.runtime.ollama import OllamaUnavailableError
 from hungrier.storage.db import JobRepository
-from hungrier.tailor.ats_score import ATSAlignmentScore, HybridATSScorer
+from hungrier.tailor.ats_score import ATSAlignmentScore, HybridATSScorer, _file_sha256
 from hungrier.tailor.bank import ResumeBank, load_resume_bank
 from hungrier.tailor.llm_tailor import (
     InferredSkillSuggestion,
@@ -122,6 +123,32 @@ class ResumeTailorService:
             retention_days=self.config.settings.tailor.retention_days,
         )
         return self.repo.mark_expired_resumes(deleted)
+
+    def get_or_build_original_pdf(self) -> Path:
+        bank_path = self.config.resolved_resume_bank_path()
+        template_path = self.config.resolved_resume_template_path()
+        bank = self._get_bank()
+
+        base_dir = self.config.resolved_resumes_dir() / ".base_cv"
+        name_slug = sanitize_filename_part(self.config.profile.identity.name, 24)
+        docx_path = base_dir / f"CV_{name_slug}.docx"
+        pdf_path = base_dir / f"CV_{name_slug}.pdf"
+        meta_path = base_dir / "meta.json"
+
+        cache_key = f"{_file_sha256(template_path)}:{_file_sha256(bank_path)}"
+        if meta_path.exists() and pdf_path.exists():
+            try:
+                meta = json.loads(meta_path.read_text(encoding="utf-8"))
+                if isinstance(meta, dict) and meta.get("key") == cache_key:
+                    return pdf_path
+            except (OSError, json.JSONDecodeError):
+                pass
+
+        base_dir.mkdir(parents=True, exist_ok=True)
+        render_docx(template_path, bank.build_render_context(), docx_path)
+        self._pdf_converter(docx_path, pdf_path, 30)
+        meta_path.write_text(json.dumps({"key": cache_key}), encoding="utf-8")
+        return pdf_path
 
     def _build_output_paths(self, job_id: int, company: str, title: str) -> tuple[Path, Path]:
         resumes_dir = self.config.resolved_resumes_dir()

@@ -167,6 +167,7 @@ def run_cycle(
                     force=force,
                     on_progress=on_progress,
                 ),
+                original_cv_fn=tailor_service.get_or_build_original_pdf,
             ).drain_pending_updates()
         except TelegramDeliveryError as exc:
             logging.getLogger(__name__).warning("Failed to drain Telegram updates: %s", exc)
@@ -420,6 +421,7 @@ def bot(
             force=force,
             on_progress=on_progress,
         ),
+        original_cv_fn=tailor_service.get_or_build_original_pdf,
     )
     if once:
         count = handler.drain_pending_updates()
