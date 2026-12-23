@@ -353,6 +353,17 @@ class TelegramNotifier:
         with httpx.Client(timeout=20.0) as client:
             self._send_with_retry(client, "editMessageText", json=payload)
 
+    def delete_message(self, chat_id: str, message_id: int) -> None:
+        payload: dict[str, Any] = {
+            "chat_id": chat_id,
+            "message_id": message_id,
+        }
+        if self._client is not None:
+            self._send_with_retry(self._client, "deleteMessage", json=payload)
+            return
+        with httpx.Client(timeout=15.0) as client:
+            self._send_with_retry(client, "deleteMessage", json=payload)
+
     def answer_callback(self, callback_query_id: str, text: str = "") -> None:
         payload: dict[str, Any] = {"callback_query_id": callback_query_id}
         if text:

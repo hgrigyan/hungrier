@@ -162,7 +162,11 @@ def run_cycle(
                 config=config,
                 repo=repo,
                 notifier=notifier,
-                tailor_fn=lambda job_id, force: tailor_service.tailor_for_job(job_id, force=force),
+                tailor_fn=lambda job_id, force, on_progress=None: tailor_service.tailor_for_job(
+                    job_id,
+                    force=force,
+                    on_progress=on_progress,
+                ),
             ).drain_pending_updates()
         except TelegramDeliveryError as exc:
             logging.getLogger(__name__).warning("Failed to drain Telegram updates: %s", exc)
@@ -411,7 +415,11 @@ def bot(
             datetime.now().strftime("%Y-%m-%d"),
             notifier,
         ),
-        tailor_fn=lambda job_id, force: tailor_service.tailor_for_job(job_id, force=force),
+        tailor_fn=lambda job_id, force, on_progress=None: tailor_service.tailor_for_job(
+            job_id,
+            force=force,
+            on_progress=on_progress,
+        ),
     )
     if once:
         count = handler.drain_pending_updates()

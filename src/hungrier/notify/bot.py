@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import html
+import inspect
 import logging
 import threading
 import time
@@ -85,7 +86,7 @@ class TelegramBotHandler:
         notifier: TelegramNotifier,
         scan_fn: Callable[[], RunSummary] | None = None,
         digest_fn: Callable[[], None] | None = None,
-        tailor_fn: Callable[[int, bool], Any] | None = None,
+        tailor_fn: Callable[..., Any] | None = None,
         async_tailor: bool = False,
         ollama_gateway: OllamaGateway | None = None,
         power_fn: Callable[[], bool] = is_on_ac_power,
@@ -358,6 +359,14 @@ class TelegramBotHandler:
         force = "--force" in parts[1:] or "force" in [p.lower() for p in parts[1:]]
         self._run_tailor(job_id, force=force)
 
+    def _delete_message_safe(self, chat_id: str, message_id: int | None) -> None:
+        if message_id is None:
+            return
+        try:
+            self.notifier.delete_message(chat_id, message_id)
+        except TelegramDeliveryError as exc:
+            logger.warning("Failed to delete progress message %s: %s", message_id, exc)
+
     def _run_tailor(self, job_id: int, force: bool = False) -> None:
         if self._tailor_fn is None:
             self.notifier.send_text("CV tailoring is not enabled in this mode.")
@@ -366,46 +375,77 @@ class TelegramBotHandler:
             self.notifier.send_text("Another CV tailoring job is running. Try again in a moment.")
             return
 
+        chat_id_str = self.config.secrets.telegram_chat_id.strip()
+        job = self.repo.get_job(job_id)
+        company_suffix = f" for {html.escape(_truncate(job.company, 50))}" if job else ""
+        header = f"⏳ <b>Tailoring CV{company_suffix}...</b>"
+
         def _execute() -> None:
+            progress_msg_id: int | None = None
             try:
-                result = self._tailor_fn(job_id, force)
-            except OllamaUnavailableError:
-                self.notifier.send_text("Ollama is offline on your laptop. Start Ollama and retry.")
-                return
-            except Exception as exc:
-                logger.warning("CV tailoring failed for job %s: %s", job_id, exc)
-                self.notifier.send_text(
-                    f"CV tailoring failed: {html.escape(_truncate(str(exc), 200))}"
+                try:
+                    progress_msg_id = self.notifier.send_text(f"{header}\nUsually takes 30-90s.")
+                except TelegramDeliveryError as exc:
+                    logger.warning("Failed to send progress message: %s", exc)
+
+                def _on_progress(step: str) -> None:
+                    if progress_msg_id is None:
+                        return
+                    self._edit_card_safe(
+                        chat_id_str,
+                        progress_msg_id,
+                        f"{header} (usually 30-90s)\n{html.escape(step)}",
+                        None,
+                    )
+
+                params = inspect.signature(self._tailor_fn).parameters
+                accepts_progress = "on_progress" in params or any(
+                    p.kind in {inspect.Parameter.VAR_KEYWORD, inspect.Parameter.VAR_POSITIONAL}
+                    for p in params.values()
                 )
-                return
+                try:
+                    result = (
+                        self._tailor_fn(job_id, force, on_progress=_on_progress)
+                        if accepts_progress
+                        else self._tailor_fn(job_id, force)
+                    )
+                except OllamaUnavailableError:
+                    self.notifier.send_text(
+                        "Ollama is offline on your laptop. Start Ollama and retry."
+                    )
+                    return
+                except Exception as exc:
+                    logger.warning("CV tailoring failed for job %s: %s", job_id, exc)
+                    self.notifier.send_text(
+                        f"CV tailoring failed: {html.escape(_truncate(str(exc), 200))}"
+                    )
+                    return
+
+                if result.status == "generated" and result.pdf_path is not None:
+                    self.notifier.send_pdf(result.pdf_path, caption=_format_tailor_caption(result))
+                elif result.status in {"skipped_already_strong", "skipped_no_improvement"}:
+                    reply_markup = {
+                        "inline_keyboard": [
+                            [
+                                {
+                                    "text": "Force Tailor Anyway",
+                                    "callback_data": f"act:tailor_force:{job_id}",
+                                }
+                            ]
+                        ]
+                    }
+                    self.notifier.send_text(
+                        f"<b>Base CV kept ({result.base_score}% ATS match)</b>\n"
+                        f"{html.escape(result.note or 'No rewrite needed.')}",
+                        reply_markup=reply_markup,
+                    )
+                else:
+                    self.notifier.send_text(
+                        f"Could not generate 1-page CV: {html.escape(result.note or result.status)}"
+                    )
             finally:
                 self._tailor_lock.release()
-
-            if result.status == "generated" and result.pdf_path is not None:
-                self.notifier.send_pdf(result.pdf_path, caption=_format_tailor_caption(result))
-                return
-
-            if result.status in {"skipped_already_strong", "skipped_no_improvement"}:
-                reply_markup = {
-                    "inline_keyboard": [
-                        [
-                            {
-                                "text": "Force Tailor Anyway",
-                                "callback_data": f"act:tailor_force:{job_id}",
-                            }
-                        ]
-                    ]
-                }
-                self.notifier.send_text(
-                    f"<b>Base CV kept ({result.base_score}% ATS match)</b>\n"
-                    f"{html.escape(result.note or 'No rewrite needed.')}",
-                    reply_markup=reply_markup,
-                )
-                return
-
-            self.notifier.send_text(
-                f"Could not generate 1-page CV: {html.escape(result.note or result.status)}"
-            )
+                self._delete_message_safe(chat_id_str, progress_msg_id)
 
         if self._async_tailor:
             threading.Thread(target=_execute, daemon=True).start()
