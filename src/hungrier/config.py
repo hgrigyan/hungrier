@@ -166,13 +166,40 @@ class DashboardSettings(BaseModel):
     port: int = 8765
 
 
+class TailorSettings(BaseModel):
+    bank_path: Path = Path("config/resume_bank.yaml")
+    template_path: Path = Path("config/resume_template.docx")
+    ollama_model: str = "qwen3:8b"
+    ollama_think: bool = False
+    ollama_temperature: float = 0.15
+    ollama_num_ctx: int = 6144
+    ollama_num_predict: int = 1200
+    ollama_timeout_seconds: int = 120
+    keyword_weight: float = 0.65
+    semantic_weight: float = 0.35
+    semantic_floor: float = 0.45
+    semantic_ceil: float = 0.65
+    skip_threshold: int = 80
+    retention_days: int = 2
+
+    @model_validator(mode="after")
+    def validate_weights(self) -> TailorSettings:
+        if abs((self.keyword_weight + self.semantic_weight) - 1.0) > 1e-6:
+            raise ValueError("tailor keyword_weight + semantic_weight must sum to 1.0")
+        if self.semantic_ceil <= self.semantic_floor:
+            raise ValueError("tailor semantic_ceil must be greater than semantic_floor")
+        return self
+
+
 class SettingsConfig(BaseModel):
     db_path: Path = Path("data/hungrier.db")
     reports_dir: Path = Path("data/reports")
+    resumes_dir: Path = Path("data/resumes")
     schedule: ScheduleSettings = Field(default_factory=ScheduleSettings)
     scoring: ScoringSettings = Field(default_factory=ScoringSettings)
     notifications: NotificationSettings = Field(default_factory=NotificationSettings)
     dashboard: DashboardSettings = Field(default_factory=DashboardSettings)
+    tailor: TailorSettings = Field(default_factory=TailorSettings)
 
 
 class SecretsConfig(BaseModel):
@@ -187,15 +214,23 @@ class AppConfig(BaseModel):
     settings: SettingsConfig
     secrets: SecretsConfig
 
+    def _resolve_path(self, path: Path) -> Path:
+        return path if path.is_absolute() else self.root_dir / path
+
     def resolved_db_path(self) -> Path:
-        if self.settings.db_path.is_absolute():
-            return self.settings.db_path
-        return self.root_dir / self.settings.db_path
+        return self._resolve_path(self.settings.db_path)
 
     def resolved_reports_dir(self) -> Path:
-        if self.settings.reports_dir.is_absolute():
-            return self.settings.reports_dir
-        return self.root_dir / self.settings.reports_dir
+        return self._resolve_path(self.settings.reports_dir)
+
+    def resolved_resumes_dir(self) -> Path:
+        return self._resolve_path(self.settings.resumes_dir)
+
+    def resolved_resume_bank_path(self) -> Path:
+        return self._resolve_path(self.settings.tailor.bank_path)
+
+    def resolved_resume_template_path(self) -> Path:
+        return self._resolve_path(self.settings.tailor.template_path)
 
 
 def _load_yaml(path: Path) -> dict:

@@ -1,5 +1,6 @@
 db_path: data/hungrier.db
 reports_dir: data/reports
+resumes_dir: data/resumes
 
 schedule:
   digest_hour: 20
@@ -35,3 +36,19 @@ notifications:
 dashboard:
   host: 127.0.0.1
   port: 8765
+
+tailor:
+  bank_path: config/resume_bank.yaml
+  template_path: config/resume_template.docx
+  ollama_model: qwen3:8b
+  ollama_think: false
+  ollama_temperature: 0.15
+  ollama_num_ctx: 6144
+  ollama_num_predict: 1200
+  ollama_timeout_seconds: 120
+  keyword_weight: 0.65
+  semantic_weight: 0.35
+  semantic_floor: 0.45
+  semantic_ceil: 0.65
+  skip_threshold: 80
+  retention_days: 2
