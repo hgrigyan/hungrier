@@ -31,6 +31,8 @@ from hungrier.runtime.scheduler import (
 from hungrier.scoring.llm_judge import OllamaJudge
 from hungrier.scoring.pipeline import ScoringPipeline
 from hungrier.storage.db import JobRepository
+from hungrier.tailor.renderer import cleanup_expired_resumes
+from hungrier.tailor.service import ResumeTailorService
 
 app = typer.Typer(
     name="hungrier",
@@ -122,6 +124,7 @@ def _deliver_evening_digest(
             all_visible_jobs=all_visible,
             report_date=today_str,
             summary_counts=counts,
+            on_message_sent=repo.record_telegram_message,
         )
         digested_strong_ids = [j.id for j in digest_jobs if j.tier == JobTier.STRONG_FIT]
         if digested_strong_ids:
@@ -144,6 +147,13 @@ def run_cycle(
     linkedin_limit: int | None = None,
     drain_telegram: bool = True,
 ) -> RunSummary:
+    expired_paths = cleanup_expired_resumes(
+        config.resolved_resumes_dir(),
+        retention_days=config.settings.tailor.retention_days,
+    )
+    if expired_paths:
+        repo.mark_expired_resumes(expired_paths)
+
     notifier = None if (dry_run or no_notify) else _build_notifier(config)
     if notifier is not None and drain_telegram:
         try:
@@ -172,6 +182,7 @@ def run_cycle(
             strong_fits,
             report_date=today_str,
             on_sent=lambda job_id: repo.mark_instant_notified([job_id]),
+            on_message_sent=repo.record_telegram_message,
         )
 
     last_digest_date = repo.get_state("last_digest_date")
@@ -382,6 +393,7 @@ def bot(
         console.print("TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID missing in .env.")
         raise typer.Exit(code=1)
 
+    tailor_service = ResumeTailorService(config=config, repo=repo)
     handler = TelegramBotHandler(
         config=config,
         repo=repo,
@@ -393,6 +405,7 @@ def bot(
             datetime.now().strftime("%Y-%m-%d"),
             notifier,
         ),
+        tailor_fn=lambda job_id, force: tailor_service.tailor_for_job(job_id, force=force),
     )
     if once:
         count = handler.drain_pending_updates()
@@ -441,10 +454,12 @@ def serve(
 
     repo = JobRepository(config.resolved_db_path())
     repo.init_schema()
+    tailor_service = ResumeTailorService(config=config, repo=repo)
     web_app = create_app(
         repo=repo,
         config=config,
         scan_callback=lambda: run_cycle(config=config, repo=repo),
+        tailor_callback=lambda job_id, force: tailor_service.tailor_for_job(job_id, force=force),
     )
     console.print(f"Serving hungrier dashboard at http://{bind_host}:{bind_port}")
     uvicorn.run(web_app, host=bind_host, port=bind_port)
@@ -510,3 +525,95 @@ def benchmark(
         )
     console.print(table)
     console.print(f"Accuracy: {matched}/{len(items)} exact tier matches.")
+
+
+@app.command()
+def tailor(
+    job_id: Annotated[int, typer.Argument(help="Database ID of the job to tailor for.")],
+    force: Annotated[bool, typer.Option(help="Tailor even if base CV already scores high.")] = (
+        False
+    ),
+    model: Annotated[
+        str | None, typer.Option(help="Override Ollama model tag (e.g. qwen3:8b or gemma4:e4b).")
+    ] = None,
+    config_dir: Annotated[Path, typer.Option(help="Path to config directory.")] = Path("config"),
+    verbose: Annotated[bool, typer.Option("--verbose", "-v", help="Show info logs.")] = False,
+) -> None:
+    _configure_logging(verbose)
+    config = load_config(config_dir=config_dir)
+    repo = JobRepository(config.resolved_db_path())
+    repo.init_schema()
+
+    service = ResumeTailorService(config=config, repo=repo)
+    result = service.tailor_for_job(job_id=job_id, force=force, model_override=model)
+    console.print(
+        f"[{result.status}] {result.company} - {result.job_title} "
+        f"(Model: {result.model_used})\n"
+        f"ATS Match: {result.base_score}% -> {result.tailored_score}% | "
+        f"Keywords: {result.base_kw_matched}/{result.total_jd_keywords} -> "
+        f"{result.tailored_kw_matched}/{result.total_jd_keywords} | "
+        f"Semantic: {result.base_semantic:.3f} -> {result.tailored_semantic:.3f} | "
+        f"Pages: {result.page_count}"
+    )
+    if result.pdf_path:
+        console.print(f"PDF: {result.pdf_path}")
+    if result.changes:
+        for item in result.changes:
+            console.print(f"  - {item}")
+    if result.inferred_suggestions:
+        names = ", ".join(f"{s.skill} ({s.rationale})" for s in result.inferred_suggestions)
+        console.print(f"Verify & add to bank if true: {names}")
+    if result.note:
+        console.print(result.note)
+
+
+@app.command("benchmark-tailor")
+def benchmark_tailor(
+    model: Annotated[
+        str | None, typer.Option(help="Override Ollama model tag (e.g. qwen3:8b or gemma4:e4b).")
+    ] = None,
+    jobs: Annotated[
+        str | None, typer.Option(help="Comma-separated job IDs (default: top 4 scored DB jobs).")
+    ] = None,
+    config_dir: Annotated[Path, typer.Option(help="Path to config directory.")] = Path("config"),
+) -> None:
+    config = load_config(config_dir=config_dir)
+    repo = JobRepository(config.resolved_db_path())
+    repo.init_schema()
+
+    if jobs:
+        job_ids = [int(x.strip()) for x in jobs.split(",") if x.strip().isdigit()]
+    else:
+        job_ids = [j.id for j in repo.query_jobs(limit=20) if j.score is not None][:4]
+
+    if not job_ids:
+        console.print("No scored jobs found in database to benchmark.")
+        raise typer.Exit(code=1)
+
+    service = ResumeTailorService(config=config, repo=repo)
+    used_model = model or config.settings.tailor.ollama_model
+    table = Table(title=f"Resume Tailor Benchmark ({used_model})")
+    table.add_column("ID")
+    table.add_column("Role")
+    table.add_column("Status")
+    table.add_column("ATS")
+    table.add_column("Keywords")
+    table.add_column("Pages")
+    table.add_column("Dropped")
+    table.add_column("Time")
+
+    for jid in job_ids:
+        t0 = time.perf_counter()
+        res = service.tailor_for_job(job_id=jid, force=True, model_override=model)
+        elapsed = time.perf_counter() - t0
+        table.add_row(
+            str(jid),
+            f"{res.company}: {res.job_title[:32]}",
+            res.status,
+            f"{res.base_score}% -> {res.tailored_score}%",
+            f"{res.base_kw_matched} -> {res.tailored_kw_matched}/{res.total_jd_keywords}",
+            str(res.page_count),
+            str(len(res.dropped_skills)),
+            f"{elapsed:.1f}s",
+        )
+    console.print(table)

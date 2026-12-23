@@ -225,6 +225,20 @@ async function selectJob(id) {
     const embHtml = j.embedding_pos_sim !== null
       ? `<div class="muted">Stage 1 embeddings: pos=${j.embedding_pos_sim.toFixed(3)}, neg=${j.embedding_neg_sim.toFixed(3)}, margin=${j.embedding_margin.toFixed(3)}</div>`
       : "";
+    const t = j.latest_tailor;
+    const tailorHtml = t
+      ? `<div class="box">
+          <strong>Tailored CV (${esc(t.status)})</strong>
+          <div class="muted">
+            ATS Match: ${t.base_score}% -> ${t.tailored_score}% |
+            Keywords: ${t.base_kw_matched}/${t.total_jd_keywords} -> ${t.tailored_kw_matched}/${t.total_jd_keywords} |
+            Model: ${esc(t.model_used)}
+          </div>
+          ${t.changes && t.changes.length ? `<ul>${t.changes.map(c => `<li>${esc(c)}</li>`).join("")}</ul>` : ""}
+          ${t.inferred_suggestions && t.inferred_suggestions.length ? `<div class="muted" style="margin-top:6px;">Verify &amp; add to bank if true: ${t.inferred_suggestions.map(s => esc(s.skill)).join(", ")}</div>` : ""}
+          ${t.status === "generated" ? `<div style="margin-top:8px;"><a class="apply" href="/api/jobs/${j.id}/tailor/pdf" target="_blank" rel="noopener">Download Tailored PDF</a></div>` : ""}
+        </div>`
+      : "";
 
     document.getElementById("jobDetail").innerHTML = `
       <h2 style="margin:0 0 4px;">${esc(j.title)}</h2>
@@ -232,19 +246,39 @@ async function selectJob(id) {
       ${embHtml}
       <div class="actions">
         <a class="apply" href="${safeUrl(j.apply_url)}" target="_blank" rel="noopener">Open Application</a>
+        <button class="primary" onclick="tailorJob(${j.id}, false)">Tailor CV</button>
         <button onclick="setStatus(${j.id}, 'applied')">Applied</button>
         <button onclick="setStatus(${j.id}, 'saved')">Saved</button>
         <button onclick="setStatus(${j.id}, 'skipped')">Skip</button>
         <button onclick="setStatus(${j.id}, 'bad_match')">Bad Match</button>
       </div>
+      <div id="tailorStatus" class="muted" style="margin-bottom:8px;"></div>
       <div style="margin-bottom:10px;">
         <input id="noteInput" style="width:100%;" placeholder="Optional note (saved when clicking a status button)" value="${esc(j.feedback_note || "")}">
       </div>
-      ${whyHtml}${missingHtml}${flagsHtml}${rubricHtml}
+      ${tailorHtml}${whyHtml}${missingHtml}${flagsHtml}${rubricHtml}
       <h3>Description</h3>
       <pre class="jd">${esc(j.description)}</pre>
     `;
   } catch (e) {}
+}
+
+async function tailorJob(id, force) {
+  const box = document.getElementById("tailorStatus");
+  if (box) box.textContent = "Tailoring CV (10-20s)...";
+  try {
+    const res = await apiFetch(`/api/jobs/${id}/tailor?force=${force ? "true" : "false"}`, {
+      method: "POST",
+    });
+    if (res.status === "skipped_already_strong" || res.status === "skipped_no_improvement") {
+      if (confirm(`${res.note || "Base CV already strong."} Force tailor anyway?`)) {
+        return tailorJob(id, true);
+      }
+    }
+    selectJob(id);
+  } catch (e) {
+    if (box) box.textContent = `Tailor failed: ${e.message}`;
+  }
 }
 
 async function setStatus(id, status) {

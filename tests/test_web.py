@@ -146,3 +146,92 @@ def test_dashboard_scan_sanitizes_errors_and_blocks_concurrent_runs(tmp_path: Pa
             break
     assert health["last_scan_error"] is not None
     assert "SECRET" not in health["last_scan_error"]
+
+
+def test_dashboard_tailor_endpoint_and_safe_pdf_download(tmp_path: Path) -> None:
+    from hungrier.tailor.service import TailorResult
+
+    cfg = _test_config(tmp_path)
+    cfg.settings.resumes_dir = tmp_path / "resumes"
+    repo = JobRepository(cfg.resolved_db_path())
+    repo.init_schema()
+    job_id = _seed(repo)
+
+    out_pdf = cfg.resolved_resumes_dir() / f"{job_id}_Wise" / "CV_Test.pdf"
+    out_pdf.parent.mkdir(parents=True, exist_ok=True)
+    out_pdf.write_bytes(b"%PDF-1.4 sample")
+
+    def _fake_tailor(jid: int, force: bool) -> TailorResult:
+        repo.save_tailored_resume(
+            job_id=jid,
+            model_used="qwen3:8b",
+            status="generated",
+            base_score=65,
+            tailored_score=84,
+            base_kw_matched=4,
+            tailored_kw_matched=6,
+            total_jd_keywords=7,
+            base_semantic=0.54,
+            tailored_semantic=0.59,
+            page_count=1,
+            docx_path=None,
+            pdf_path=str(out_pdf),
+            changes=["Emphasized PyTorch"],
+            inferred_suggestions=[],
+        )
+        return TailorResult(
+            job_id=jid,
+            job_title="ML Engineering Intern",
+            company="Wise",
+            model_used="qwen3:8b",
+            status="generated",
+            base_score=65,
+            tailored_score=84,
+            base_kw_matched=4,
+            tailored_kw_matched=6,
+            total_jd_keywords=7,
+            base_semantic=0.54,
+            tailored_semantic=0.59,
+            page_count=1,
+            pdf_path=out_pdf,
+            changes=["Emphasized PyTorch"],
+        )
+
+    client = TestClient(create_app(repo=repo, config=cfg, tailor_callback=_fake_tailor))
+
+    no_csrf = client.post(f"/api/jobs/{job_id}/tailor")
+    assert no_csrf.status_code == 403
+
+    res = client.post(
+        f"/api/jobs/{job_id}/tailor",
+        headers={"X-Requested-With": "hungrier"},
+    )
+    assert res.status_code == 200
+    assert res.json()["status"] == "generated"
+    assert res.json()["tailored_score"] == 84
+
+    pdf_resp = client.get(f"/api/jobs/{job_id}/tailor/pdf")
+    assert pdf_resp.status_code == 200
+    assert pdf_resp.headers["content-type"] == "application/pdf"
+    assert pdf_resp.content.startswith(b"%PDF-1.4")
+
+    outside_file = tmp_path / "secret.pdf"
+    outside_file.write_bytes(b"SECRET")
+    repo.save_tailored_resume(
+        job_id=job_id,
+        model_used="qwen3:8b",
+        status="generated",
+        base_score=65,
+        tailored_score=84,
+        base_kw_matched=4,
+        tailored_kw_matched=6,
+        total_jd_keywords=7,
+        base_semantic=0.54,
+        tailored_semantic=0.59,
+        page_count=1,
+        docx_path=None,
+        pdf_path=str(outside_file),
+        changes=[],
+        inferred_suggestions=[],
+    )
+    assert client.get(f"/api/jobs/{job_id}/tailor/pdf").status_code == 404

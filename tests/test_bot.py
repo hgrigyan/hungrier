@@ -13,6 +13,7 @@ class _FakeNotifier:
         self.updates = updates or []
         self.sent_texts: list[tuple[str, dict | None]] = []
         self.sent_cards: list[int] = []
+        self.sent_pdfs: list[tuple[Path, str, dict | None]] = []
         self.edited: list[tuple[str, int, str, dict | None]] = []
         self.answered: list[tuple[str, str]] = []
         self.commands_set: list[dict[str, str]] = []
@@ -22,11 +23,21 @@ class _FakeNotifier:
             return list(self.updates)
         return [u for u in self.updates if u["update_id"] >= offset]
 
-    def send_text(self, text: str, reply_markup: dict | None = None) -> None:
+    def send_text(self, text: str, reply_markup: dict | None = None) -> int | None:
         self.sent_texts.append((text, reply_markup))
+        return 100 + len(self.sent_texts)
 
-    def send_job_card(self, job) -> None:
+    def send_job_card(self, job) -> int | None:
         self.sent_cards.append(job.id)
+        return 200 + len(self.sent_cards)
+
+    def send_pdf(
+        self,
+        pdf_path: Path,
+        caption: str,
+        reply_markup: dict | None = None,
+    ) -> None:
+        self.sent_pdfs.append((pdf_path, caption, reply_markup))
 
     def edit_message(
         self,
@@ -246,3 +257,119 @@ def test_bot_commands_help_status_top_applied_scan_and_offset_drain(tmp_path: Pa
     assert "\u2014" not in all_text
     assert len(BOT_COMMANDS) >= 6
     assert handler.drain_pending_updates() == 0
+
+
+def test_bot_tailor_button_reply_command_skip_force_and_auth(tmp_path: Path) -> None:
+    from hungrier.tailor.llm_tailor import InferredSkillSuggestion
+    from hungrier.tailor.service import TailorResult
+
+    cfg, repo, jid = _setup(tmp_path)
+    pdf_file = tmp_path / "CV_Test_Wise_ML.pdf"
+    pdf_file.write_bytes(b"%PDF-1.4")
+
+    notifier = _FakeNotifier()
+    calls: list[tuple[int, bool]] = []
+
+    def _fake_tailor(job_id: int, force: bool) -> TailorResult:
+        calls.append((job_id, force))
+        if not force and len(calls) == 1:
+            return TailorResult(
+                job_id=job_id,
+                job_title="ML Engineering Intern",
+                company="Wise",
+                model_used="qwen3:8b",
+                status="skipped_already_strong",
+                base_score=86,
+                tailored_score=86,
+                base_kw_matched=5,
+                tailored_kw_matched=5,
+                total_jd_keywords=5,
+                base_semantic=0.61,
+                tailored_semantic=0.61,
+                page_count=1,
+                note="Base CV is already strong.",
+            )
+        return TailorResult(
+            job_id=job_id,
+            job_title="ML Engineering Intern",
+            company="Wise",
+            model_used="qwen3:8b",
+            status="generated",
+            base_score=62,
+            tailored_score=83,
+            base_kw_matched=4,
+            tailored_kw_matched=6,
+            total_jd_keywords=7,
+            base_semantic=0.54,
+            tailored_semantic=0.59,
+            page_count=1,
+            pdf_path=pdf_file,
+            changes=["Highlighted PyTorch VAE project"],
+            inferred_suggestions=[
+                InferredSkillSuggestion(skill="pytest", rationale="Unit-tested Python projects")
+            ],
+        )
+
+    handler = TelegramBotHandler(cfg, repo, notifier, tailor_fn=_fake_tailor)
+
+    handler.handle_update(
+        {
+            "update_id": 200,
+            "message": {"chat": {"id": 999999}, "text": f"/tailor {jid}"},
+        }
+    )
+    assert calls == []
+
+    handler.handle_update(
+        {
+            "update_id": 201,
+            "callback_query": {
+                "id": "cb-tailor-skip",
+                "data": f"act:tailor:{jid}",
+                "message": {"message_id": 50, "chat": {"id": 12345}},
+            },
+        }
+    )
+    assert calls == [(jid, False)]
+    assert "act:tailor_force:" in str(notifier.sent_texts[-1][1])
+
+    handler.handle_update(
+        {
+            "update_id": 202,
+            "callback_query": {
+                "id": "cb-tailor-force",
+                "data": f"act:tailor_force:{jid}",
+                "message": {"message_id": 51, "chat": {"id": 12345}},
+            },
+        }
+    )
+    assert calls[-1] == (jid, True)
+    assert len(notifier.sent_pdfs) == 1
+    assert "62% -> 83%" in notifier.sent_pdfs[0][1]
+    assert "pytest" in notifier.sent_pdfs[0][1]
+    assert "\u2014" not in notifier.sent_pdfs[0][1]
+
+    repo.record_telegram_message(300, jid)
+    handler.handle_update(
+        {
+            "update_id": 203,
+            "message": {
+                "chat": {"id": 12345},
+                "text": "/tailor",
+                "reply_to_message": {"message_id": 300},
+            },
+        }
+    )
+    assert len(notifier.sent_pdfs) == 2
+
+    handler.handle_update(
+        {
+            "update_id": 204,
+            "message": {
+                "chat": {"id": 12345},
+                "text": "/tailor",
+                "reply_to_message": {"message_id": 99999},
+            },
+        }
+    )
+    assert "Reply /tailor to a job card" in notifier.sent_texts[-1][0]

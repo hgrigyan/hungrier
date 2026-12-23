@@ -34,10 +34,11 @@ No external AI API keys. No logged-in LinkedIn automation. No auto-submit.
    uv run hungrier run --dry-run
    ```
 
-## Telegram bot & dashboard
+## Telegram bot, CV tailoring, and dashboard
 
-* **Interactive Telegram bot:** Job cards include inline `Applied`, `Save`, and `Deny` buttons (with 1-tap deny reasons that feed bounded Top-K few-shot examples back into Ollama). Run `uv run hungrier bot` (or install it as a background logon task via `uv run hungrier install-bot-task`) to handle button taps and commands (`/help`, `/status`, `/top`, `/saved`, `/applied`, `/scan`, `/digest`). Queued taps made while your laptop sleeps also sync automatically on the next hourly run.
-* **Local dashboard:** `uv run hungrier serve` binds to `127.0.0.1:8765` on your laptop for browsing full JDs. For optional future Telegram Mini App access over 4G, expose localhost privately through a Cloudflare Tunnel.
+* **Interactive Telegram bot:** Job cards include inline `Applied`, `Save`, `Deny` (with 1-tap reasons that feed bounded Top-K examples back into Ollama), and `Tailor CV` buttons. Run `uv run hungrier bot` (or install it as a background logon task via `uv run hungrier install-bot-task`) to handle button taps and commands (`/help`, `/status`, `/top`, `/saved`, `/applied`, `/tailor`, `/scan`, `/digest`). Queued taps made while your laptop sleeps also sync automatically on the next hourly run.
+* **Per-job CV tailoring:** Copy `config/resume_bank.example.yaml` to `config/resume_bank.yaml` and place your parameterized `.docx` template at `config/resume_template.docx` (both gitignored). Tap `Tailor CV` on any Telegram card, reply `/tailor` to a card, use the local dashboard button, or run `uv run hungrier tailor <job_id>`. Every tailored skill, project, and metric is validated deterministically against your Master Bank, exported as a 1-page PDF (Word COM on Windows, LibreOffice fallback on Linux/macOS), and auto-cleaned locally after `retention_days` (default 2 days). Compare local models with `uv run hungrier benchmark-tailor --model <tag>`.
+* **Local dashboard:** `uv run hungrier serve` binds to `127.0.0.1:8765` on your laptop for browsing full JDs and downloading tailored PDFs. For optional future Telegram Mini App access over 4G, expose localhost privately through a Cloudflare Tunnel.
 
 ## Architecture
 

@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import html
+import json
 import time
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -169,6 +171,7 @@ def build_job_keyboard(job: JobRecord, deny_prompt: bool = False) -> dict[str, A
         rows.append(
             [
                 {"text": "✓ Applied", "callback_data": f"act:apply:{job.id}"},
+                {"text": "📄 Tailor CV", "callback_data": f"act:tailor:{job.id}"},
                 {"text": "✕ Deny", "callback_data": f"act:deny_ask:{job.id}"},
             ]
         )
@@ -181,6 +184,7 @@ def build_job_keyboard(job: JobRecord, deny_prompt: bool = False) -> dict[str, A
             {"text": "✕ Deny", "callback_data": f"act:deny_ask:{job.id}"},
         ]
     )
+    rows.append([{"text": "📄 Tailor CV", "callback_data": f"act:tailor:{job.id}"}])
     return {"inline_keyboard": rows}
 
 
@@ -267,20 +271,65 @@ class TelegramNotifier:
         filename: str,
         content: bytes,
         caption: str,
-    ) -> None:
-        data = {"chat_id": self.chat_id, "caption": _truncate(caption, 900)}
-        files = {"document": (filename, content, "text/html")}
-        self._send_with_retry(client, "sendDocument", data=data, files=files)
+        content_type: str = "text/html",
+        parse_mode: str | None = None,
+        reply_markup: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        data: dict[str, str] = {"chat_id": self.chat_id, "caption": _truncate(caption, 950)}
+        if parse_mode:
+            data["parse_mode"] = parse_mode
+        if reply_markup is not None:
+            data["reply_markup"] = json.dumps(reply_markup)
+        files = {"document": (filename, content, content_type)}
+        return self._send_with_retry(client, "sendDocument", data=data, files=files)
 
-    def send_text(self, text: str, reply_markup: dict[str, Any] | None = None) -> None:
+    @staticmethod
+    def _extract_message_id(resp: dict[str, Any]) -> int | None:
+        result = resp.get("result")
+        if isinstance(result, dict) and isinstance(result.get("message_id"), int):
+            return int(result["message_id"])
+        return None
+
+    def send_text(self, text: str, reply_markup: dict[str, Any] | None = None) -> int | None:
         if self._client is not None:
-            self._post_message(self._client, text, reply_markup=reply_markup)
-            return
+            resp = self._post_message(self._client, text, reply_markup=reply_markup)
+            return self._extract_message_id(resp)
         with httpx.Client(timeout=20.0) as client:
-            self._post_message(client, text, reply_markup=reply_markup)
+            resp = self._post_message(client, text, reply_markup=reply_markup)
+            return self._extract_message_id(resp)
 
-    def send_job_card(self, job: JobRecord) -> None:
-        self.send_text(format_job_card(job), reply_markup=build_job_keyboard(job))
+    def send_job_card(self, job: JobRecord) -> int | None:
+        return self.send_text(format_job_card(job), reply_markup=build_job_keyboard(job))
+
+    def send_pdf(
+        self,
+        pdf_path: Path,
+        caption: str,
+        reply_markup: dict[str, Any] | None = None,
+    ) -> int | None:
+        content = pdf_path.read_bytes()
+        if self._client is not None:
+            resp = self._post_document(
+                self._client,
+                filename=pdf_path.name,
+                content=content,
+                caption=caption,
+                content_type="application/pdf",
+                parse_mode="HTML",
+                reply_markup=reply_markup,
+            )
+            return self._extract_message_id(resp)
+        with httpx.Client(timeout=30.0) as client:
+            resp = self._post_document(
+                client,
+                filename=pdf_path.name,
+                content=content,
+                caption=caption,
+                content_type="application/pdf",
+                parse_mode="HTML",
+                reply_markup=reply_markup,
+            )
+            return self._extract_message_id(resp)
 
     def edit_message(
         self,
@@ -346,6 +395,7 @@ class TelegramNotifier:
         strong_fits: list[JobRecord],
         report_date: str,
         on_sent: Callable[[int], None] | None = None,
+        on_message_sent: Callable[[int, int], None] | None = None,
     ) -> int:
         if not strong_fits:
             return 0
@@ -378,11 +428,14 @@ class TelegramNotifier:
 
             sent_count = 0
             for job in strong_fits:
-                self._post_message(
+                resp = self._post_message(
                     client,
                     format_job_card(job),
                     reply_markup=build_job_keyboard(job),
                 )
+                msg_id = self._extract_message_id(resp)
+                if msg_id is not None and on_message_sent is not None:
+                    on_message_sent(msg_id, job.id)
                 sent_count += 1
                 if on_sent is not None:
                     on_sent(job.id)
@@ -399,6 +452,7 @@ class TelegramNotifier:
         all_visible_jobs: list[JobRecord],
         report_date: str,
         summary_counts: dict[str, int],
+        on_message_sent: Callable[[int, int], None] | None = None,
     ) -> None:
         strong_n = summary_counts.get("strong_fit", 0)
         worth_n = summary_counts.get("worth_a_shot", 0)
@@ -419,11 +473,14 @@ class TelegramNotifier:
             else:
                 self._post_message(client, "\n".join(header_lines))
                 for job in digest_jobs:
-                    self._post_message(
+                    resp = self._post_message(
                         client,
                         format_job_card(job),
                         reply_markup=build_job_keyboard(job),
                     )
+                    msg_id = self._extract_message_id(resp)
+                    if msg_id is not None and on_message_sent is not None:
+                        on_message_sent(msg_id, job.id)
 
             if all_visible_jobs:
                 report_html = render_mobile_report(
