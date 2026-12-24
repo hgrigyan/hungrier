@@ -215,6 +215,28 @@ def test_dashboard_tailor_endpoint_and_safe_pdf_download(tmp_path: Path) -> None
     assert pdf_resp.headers["content-type"] == "application/pdf"
     assert pdf_resp.content.startswith(b"%PDF-1.4")
 
+    non_pdf = cfg.resolved_resumes_dir() / f"{job_id}_Wise" / "notes.txt"
+    non_pdf.write_text("not a pdf", encoding="utf-8")
+    repo.save_tailored_resume(
+        job_id=job_id,
+        model_used="qwen3:8b",
+        status="generated",
+        base_score=65,
+        tailored_score=84,
+        base_kw_matched=4,
+        tailored_kw_matched=6,
+        total_jd_keywords=7,
+        base_semantic=0.54,
+        tailored_semantic=0.59,
+        page_count=1,
+        docx_path=None,
+        pdf_path=str(non_pdf),
+        changes=[],
+        inferred_suggestions=[],
+    )
+    assert client.get(f"/api/jobs/{job_id}/tailor/pdf").status_code == 404
+    assert client.get(f"/api/jobs/{job_id}").json()["latest_tailor"]["status"] == "expired"
+
     outside_file = tmp_path / "secret.pdf"
     outside_file.write_bytes(b"SECRET")
     repo.save_tailored_resume(

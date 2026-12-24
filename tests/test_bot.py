@@ -503,3 +503,37 @@ def test_bot_original_command_sends_default_cv_pdf_and_ignores_stranger(tmp_path
     assert len(notifier.sent_pdfs) == 1
     assert notifier.sent_pdfs[0][0] == orig_pdf
     assert any(cmd["command"] == "original" for cmd in BOT_COMMANDS)
+
+
+def test_format_tailor_caption_never_slices_html_tags_with_heavy_entities() -> None:
+    from hungrier.notify.bot import _format_tailor_caption
+    from hungrier.tailor.llm_tailor import InferredSkillSuggestion
+    from hungrier.tailor.service import TailorResult
+
+    res = TailorResult(
+        job_id=1,
+        job_title="C++ & Python " + ("&" * 60),
+        company="Alpha " + ("&" * 50),
+        model_used="qwen3:8b",
+        status="generated",
+        base_score=55,
+        tailored_score=78,
+        base_kw_matched=3,
+        tailored_kw_matched=6,
+        total_jd_keywords=7,
+        base_semantic=0.54,
+        tailored_semantic=0.60,
+        page_count=1,
+        changes=["&" * 100, "&" * 100, "&" * 100],
+        inferred_suggestions=[
+            InferredSkillSuggestion(skill="C# & .NET", rationale="Mentioned"),
+            InferredSkillSuggestion(skill="Kubernetes", rationale="Mentioned"),
+        ],
+    )
+    caption = _format_tailor_caption(res)
+    assert len(caption) <= 950
+    assert caption.count("<b>") == caption.count("</b>")
+    assert caption.count("<i>") == caption.count("</i>")
+    import re
+
+    assert re.search(r"&(?!amp;|lt;|gt;|quot;|#x27;)", caption) is None

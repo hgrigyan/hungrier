@@ -363,7 +363,10 @@ class ResumeTailorService:
         assert final_plan is not None
         trim_attempts = 0
         while pages > 1 and trim_attempts < 4:
-            final_plan = _trim_plan_for_one_page(final_plan, bank)
+            next_plan = _trim_plan_for_one_page(final_plan, bank)
+            if next_plan == final_plan:
+                break
+            final_plan = next_plan
             ats_after, pages = self._render_and_score(
                 final_plan,
                 bank,

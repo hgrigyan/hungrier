@@ -56,12 +56,30 @@ def _extract_job_id_from_markup(reply_markup: dict[str, Any] | None) -> int | No
     return None
 
 
-def _format_tailor_caption(result: Any) -> str:
-    company = html.escape(_truncate(result.company, 60))
-    title = html.escape(_truncate(result.job_title, 80))
+def _escape_within(text: str, max_escaped_len: int) -> str:
+    cleaned = text.strip()
+    if max_escaped_len <= 0:
+        return ""
+    escaped = html.escape(cleaned)
+    if len(escaped) <= max_escaped_len:
+        return escaped
+    lo, hi = 0, len(cleaned)
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        candidate = html.escape(f"{cleaned[:mid]}...")
+        if len(candidate) <= max_escaped_len:
+            lo = mid
+        else:
+            hi = mid - 1
+    return html.escape(f"{cleaned[:lo]}...") if lo > 0 else ""
+
+
+def _format_tailor_caption(result: Any, max_len: int = 950) -> str:
+    company = _escape_within(result.company, 120)
+    title = _escape_within(result.job_title, 160)
     lines = [
         f"📄 <b>Tailored CV · {company}</b>",
-        f"{title}",
+        title,
         (
             f"ATS Match: <b>{result.base_score}% -> {result.tailored_score}%</b> "
             f"(Keywords {result.base_kw_matched}/{result.total_jd_keywords} -> "
@@ -69,15 +87,39 @@ def _format_tailor_caption(result: Any) -> str:
             f"Semantic {result.base_semantic:.2f} -> {result.tailored_semantic:.2f})"
         ),
     ]
-    if result.changes:
-        bullets = "\n".join(f"• {html.escape(_truncate(c, 110))}" for c in result.changes[:3])
-        lines.append(f"\n<b>Changes</b>\n{bullets}")
+    base_text = "\n".join(lines)
+
+    inferred_block = ""
     if result.inferred_suggestions:
-        inferred = ", ".join(
-            html.escape(_truncate(s.skill, 30)) for s in result.inferred_suggestions[:4]
+        raw_inferred = ", ".join(
+            s.skill.strip() for s in result.inferred_suggestions[:4] if s.skill
         )
-        lines.append(f"\n<i>Verify &amp; add to bank if true: {inferred}</i>")
-    return _truncate("\n".join(lines), 950)
+        prefix = "\n\n<i>Verify &amp; add to bank if true: "
+        suffix = "</i>"
+        inferred_budget = max(0, min(180, max_len - len(base_text) - len(prefix) - len(suffix)))
+        escaped_inferred = _escape_within(raw_inferred, inferred_budget)
+        if escaped_inferred:
+            inferred_block = f"{prefix}{escaped_inferred}{suffix}"
+
+    changes_block = ""
+    if result.changes:
+        changes_header = "\n\n<b>Changes</b>"
+        remaining = max_len - len(base_text) - len(inferred_block) - len(changes_header)
+        bullet_lines: list[str] = []
+        for change in result.changes[:3]:
+            budget = remaining - len("\n• ")
+            if budget < 20:
+                break
+            escaped_change = _escape_within(change, min(140, budget))
+            if not escaped_change:
+                break
+            line = f"\n• {escaped_change}"
+            bullet_lines.append(line)
+            remaining -= len(line)
+        if bullet_lines:
+            changes_block = changes_header + "".join(bullet_lines)
+
+    return f"{base_text}{changes_block}{inferred_block}"
 
 
 class TelegramBotHandler:
