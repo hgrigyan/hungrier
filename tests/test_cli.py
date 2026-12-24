@@ -97,3 +97,35 @@ def test_run_cycle_orchestrates_collect_score_and_dry_run(tmp_path: Path, monkey
     assert summary.strong_fits == 1
     assert summary.instant_sent == 0
     assert repo.get_state("last_run_at") is not None
+
+
+def test_build_isolated_benchmark_service_uses_temp_db_and_resumes_dir(tmp_path: Path) -> None:
+    from hungrier.cli import _build_isolated_benchmark_service
+
+    cfg = _isolated_config(tmp_path)
+    live_repo = JobRepository(cfg.resolved_db_path())
+    live_repo.init_schema()
+    jid, _ = live_repo.upsert_job(
+        RawJob(
+            source="greenhouse",
+            external_id="bench-1",
+            url="https://example.com/bench-1",
+            apply_url="https://example.com/bench-1",
+            title="Backend Intern",
+            company="Wise",
+            location="Budapest",
+            description="Python, SQL, Docker.",
+        )
+    )
+    job = live_repo.get_job(jid)
+    assert job is not None
+
+    bench_dir = tmp_path / "isolated_bench"
+    bench_service, id_map = _build_isolated_benchmark_service(cfg, [job], bench_dir)
+    assert bench_service.config.resolved_db_path().is_relative_to(bench_dir)
+    assert bench_service.config.resolved_resumes_dir().is_relative_to(bench_dir)
+    assert jid in id_map
+    cloned = bench_service.repo.get_job(id_map[jid])
+    assert cloned is not None
+    assert cloned.title == "Backend Intern"
+    assert live_repo.get_latest_tailored_resume(jid) is None

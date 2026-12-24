@@ -77,13 +77,34 @@ def create_app(
         jobs = repo.query_jobs(tier=tier, status=status, source=source, search=search, limit=limit)
         return [job.model_dump(exclude={"description", "raw_metadata"}) for job in jobs]
 
+    def _resolve_active_pdf_path(record: dict[str, Any] | None) -> Path | None:
+        if record is None or record.get("status") != "generated" or not record.get("pdf_path"):
+            return None
+        pdf_path = Path(str(record["pdf_path"])).resolve()
+        resumes_root = config.resolved_resumes_dir().resolve()
+        if (
+            not pdf_path.is_relative_to(resumes_root)
+            or pdf_path.suffix.lower() != ".pdf"
+            or not pdf_path.is_file()
+        ):
+            return None
+        return pdf_path
+
     @app.get("/api/jobs/{job_id}", dependencies=[Depends(_verify_local_host)])
     def get_job(job_id: int) -> dict[str, Any]:
         job = repo.get_job(job_id)
         if job is None:
             raise HTTPException(status_code=404, detail="Job not found.")
         payload = job.model_dump()
-        payload["latest_tailor"] = repo.get_latest_tailored_resume(job_id)
+        latest = repo.get_latest_tailored_resume(job_id)
+        if (
+            latest is not None
+            and latest.get("status") == "generated"
+            and _resolve_active_pdf_path(latest) is None
+        ):
+            latest["status"] = "expired"
+            latest["pdf_path"] = None
+        payload["latest_tailor"] = latest
         return payload
 
     @app.post(
@@ -121,12 +142,8 @@ def create_app(
 
     @app.get("/api/jobs/{job_id}/tailor/pdf", dependencies=[Depends(_verify_local_host)])
     def download_tailored_pdf(job_id: int) -> FileResponse:
-        record = repo.get_latest_tailored_resume(job_id)
-        if record is None or record.get("status") != "generated" or not record.get("pdf_path"):
-            raise HTTPException(status_code=404, detail="No active tailored PDF for this job.")
-        pdf_path = Path(str(record["pdf_path"])).resolve()
-        resumes_root = config.resolved_resumes_dir().resolve()
-        if not pdf_path.is_relative_to(resumes_root) or not pdf_path.is_file():
+        pdf_path = _resolve_active_pdf_path(repo.get_latest_tailored_resume(job_id))
+        if pdf_path is None:
             raise HTTPException(status_code=404, detail="Tailored PDF not found or expired.")
         return FileResponse(
             path=pdf_path,

@@ -23,6 +23,7 @@ _METRIC_RE = re.compile(
     re.IGNORECASE,
 )
 _MAX_SUMMARY_CHARS = 360
+_MAX_COURSEWORK_CHARS = 230
 _MAX_BULLET_CHARS = 265
 _MAX_TOTAL_BULLETS = 7
 
@@ -219,6 +220,13 @@ def validate_and_sanitize_plan(
     if not clean_courses:
         clean_courses = bank.default_coursework()
     clean_courses = clean_courses[: bank.default_coursework_count]
+    capped_courses: list[str] = []
+    for course in clean_courses:
+        candidate = [*capped_courses, course]
+        if capped_courses and len(", ".join(candidate)) + 1 > _MAX_COURSEWORK_CHARS:
+            break
+        capped_courses.append(course)
+    clean_courses = capped_courses
 
     raw_skill_rows_lower = {k.strip().lower(): v for k, v in plan.skill_rows.items()}
     clean_skill_rows: dict[str, list[str]] = {}

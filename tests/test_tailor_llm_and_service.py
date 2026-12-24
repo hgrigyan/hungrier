@@ -474,3 +474,98 @@ def test_service_releases_embedder_reloads_edited_bank_and_handles_offline_ollam
     assert orig_pdf.exists()
     assert orig_pdf.suffix == ".pdf"
     assert svc.get_or_build_original_pdf() == orig_pdf
+
+
+def test_coursework_cap_enforced_at_230_chars_and_trim_loop_exits_early(tmp_path: Path) -> None:
+    from hungrier.tailor.bank import CourseworkItem
+
+    bank = _example_bank().model_copy(
+        update={
+            "default_coursework_count": 12,
+            "coursework": [
+                CourseworkItem(name=f"Advanced Distributed Systems Course {i}", tags=["systems"])
+                for i in range(1, 12)
+            ],
+        }
+    )
+    long_plan = TailorPlan(
+        target_angle="Systems",
+        summary="Short summary.",
+        coursework_order=[c.name for c in bank.coursework],
+        selected_projects=[
+            TailoredProjectPlan(project_id=p.id, bullets=list(p.base_bullets[:1]))
+            for p in bank.default_projects()
+        ],
+        skill_rows=bank.default_skill_rows(),
+        changes_summary=[],
+        suggested_inferred_skills=[],
+    )
+    clean, _ = validate_and_sanitize_plan(long_plan, bank, locked_text="")
+    rendered_line = ", ".join(clean.coursework_order) + "."
+    assert len(rendered_line) <= 230
+    assert len(clean.coursework_order) >= 1
+
+    repo_config = Path(__file__).resolve().parents[1] / "config"
+    cfg = load_config(config_dir=repo_config, profile_path=repo_config / "profile.example.yaml")
+    cfg.settings.db_path = tmp_path / "trim.db"
+    cfg.settings.resumes_dir = tmp_path / "resumes"
+    cfg.settings.tailor.bank_path = repo_config / "resume_bank.example.yaml"
+    cfg.settings.tailor.template_path = repo_config / "resume_template.example.docx"
+
+    repo = JobRepository(cfg.resolved_db_path())
+    repo.init_schema()
+    jid, _ = repo.upsert_job(
+        RawJob(
+            source="greenhouse",
+            external_id="gh-trim",
+            url="https://example.com/t",
+            apply_url="https://example.com/t",
+            title="Systems Intern",
+            company="Wise",
+            location="Budapest",
+            description="Python, Docker, JUnit 5.",
+        )
+    )
+
+    class _MinimalTailor:
+        def health_check(self) -> bool:
+            return True
+
+        def generate_plan(self, job, bank, ats_before, locked_text, retry_feedback=""):
+            return TailorPlan(
+                target_angle="Systems",
+                summary="Short student summary.",
+                coursework_order=[c.name for c in bank.coursework[:3]],
+                selected_projects=[
+                    TailoredProjectPlan(project_id=p.id, bullets=list(p.base_bullets[:1]))
+                    for p in bank.default_projects()
+                ],
+                skill_rows=bank.default_skill_rows(),
+                changes_summary=[],
+                suggested_inferred_skills=[],
+            )
+
+    pdf_calls = 0
+
+    def _counting_pdf(docx_path: Path, pdf_path: Path, timeout_seconds: int = 30) -> Path:
+        nonlocal pdf_calls
+        pdf_calls += 1
+        pdf_path.write_bytes(b"%PDF-1.4")
+        return pdf_path
+
+    scorer = HybridATSScorer(
+        bank=_example_bank(),
+        settings=cfg.settings.tailor,
+        model=_ConstantEmbedder(base_cos=0.50, tailored_cos=0.60),
+    )
+    svc = ResumeTailorService(
+        config=cfg,
+        repo=repo,
+        scorer=scorer,
+        tailor=_MinimalTailor(),
+        pdf_converter=_counting_pdf,
+        page_counter=lambda _p: 2,
+    )
+    res = svc.tailor_for_job(jid, force=True)
+    assert res.status == "failed_page_overflow"
+    assert pdf_calls == 2

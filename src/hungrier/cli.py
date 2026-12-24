@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import tempfile
 import time
 from datetime import UTC, datetime
 from pathlib import Path
@@ -15,7 +16,7 @@ from rich.table import Table
 from hungrier.collectors.ats import fetch_all_ats_boards
 from hungrier.collectors.linkedin import LinkedInCollector
 from hungrier.config import AppConfig, load_config
-from hungrier.models import JobRecord, JobTier, RunSummary
+from hungrier.models import JobRecord, JobTier, RawJob, RunSummary
 from hungrier.notify.bot import TelegramBotHandler
 from hungrier.notify.report import render_mobile_report
 from hungrier.notify.telegram import TelegramDeliveryError, TelegramNotifier
@@ -31,6 +32,7 @@ from hungrier.runtime.scheduler import (
 from hungrier.scoring.llm_judge import OllamaJudge
 from hungrier.scoring.pipeline import ScoringPipeline
 from hungrier.storage.db import JobRepository
+from hungrier.tailor.llm_tailor import OllamaResumeTailor
 from hungrier.tailor.renderer import cleanup_expired_resumes
 from hungrier.tailor.service import ResumeTailorService
 
@@ -583,6 +585,43 @@ def tailor(
         console.print(result.note)
 
 
+def _build_isolated_benchmark_service(
+    config: AppConfig,
+    source_jobs: list[JobRecord],
+    temp_dir: Path,
+) -> tuple[ResumeTailorService, dict[int, int]]:
+    temp_dir.mkdir(parents=True, exist_ok=True)
+    bench_settings = config.settings.model_copy(
+        update={
+            "db_path": temp_dir / "benchmark.db",
+            "resumes_dir": temp_dir / "resumes",
+        }
+    )
+    bench_config = config.model_copy(update={"settings": bench_settings})
+    bench_repo = JobRepository(bench_config.resolved_db_path())
+    bench_repo.init_schema()
+
+    id_map: dict[int, int] = {}
+    for job in source_jobs:
+        new_id, _ = bench_repo.upsert_job(
+            RawJob(
+                source=job.source,
+                external_id=job.external_id,
+                url=job.url,
+                apply_url=job.apply_url,
+                title=job.title,
+                company=job.company,
+                location=job.location,
+                workplace_type=job.workplace_type,
+                description=job.description,
+                dedup_key=job.dedup_key,
+                raw_metadata=job.raw_metadata,
+            )
+        )
+        id_map[job.id] = new_id
+    return ResumeTailorService(config=bench_config, repo=bench_repo), id_map
+
+
 @app.command("benchmark-tailor")
 def benchmark_tailor(
     model: Annotated[
@@ -594,19 +633,29 @@ def benchmark_tailor(
     config_dir: Annotated[Path, typer.Option(help="Path to config directory.")] = Path("config"),
 ) -> None:
     config = load_config(config_dir=config_dir)
+    tailor_probe = OllamaResumeTailor(
+        settings=config.settings.tailor,
+        ollama_host=config.settings.scoring.ollama_host,
+    )
+    if not tailor_probe.health_check():
+        console.print(
+            f"Ollama is not reachable at {config.settings.scoring.ollama_host}. Start Ollama first."
+        )
+        raise typer.Exit(code=1)
+
     repo = JobRepository(config.resolved_db_path())
     repo.init_schema()
 
     if jobs:
-        job_ids = [int(x.strip()) for x in jobs.split(",") if x.strip().isdigit()]
+        requested_ids = [int(x.strip()) for x in jobs.split(",") if x.strip().isdigit()]
+        source_jobs = [j for jid in requested_ids if (j := repo.get_job(jid)) is not None]
     else:
-        job_ids = [j.id for j in repo.query_jobs(limit=20) if j.score is not None][:4]
+        source_jobs = [j for j in repo.query_jobs(limit=20) if j.score is not None][:4]
 
-    if not job_ids:
+    if not source_jobs:
         console.print("No scored jobs found in database to benchmark.")
         raise typer.Exit(code=1)
 
-    service = ResumeTailorService(config=config, repo=repo)
     used_model = model or config.settings.tailor.ollama_model
     table = Table(title=f"Resume Tailor Benchmark ({used_model})")
     table.add_column("ID")
@@ -618,18 +667,20 @@ def benchmark_tailor(
     table.add_column("Dropped")
     table.add_column("Time")
 
-    for jid in job_ids:
-        t0 = time.perf_counter()
-        res = service.tailor_for_job(job_id=jid, force=True, model_override=model)
-        elapsed = time.perf_counter() - t0
-        table.add_row(
-            str(jid),
-            f"{res.company}: {res.job_title[:32]}",
-            res.status,
-            f"{res.base_score}% -> {res.tailored_score}%",
-            f"{res.base_kw_matched} -> {res.tailored_kw_matched}/{res.total_jd_keywords}",
-            str(res.page_count),
-            str(len(res.dropped_skills)),
-            f"{elapsed:.1f}s",
-        )
+    with tempfile.TemporaryDirectory(prefix="hungrier_bench_") as tmp_name:
+        service, id_map = _build_isolated_benchmark_service(config, source_jobs, Path(tmp_name))
+        for job in source_jobs:
+            t0 = time.perf_counter()
+            res = service.tailor_for_job(job_id=id_map[job.id], force=True, model_override=model)
+            elapsed = time.perf_counter() - t0
+            table.add_row(
+                str(job.id),
+                f"{res.company}: {res.job_title[:32]}",
+                res.status,
+                f"{res.base_score}% -> {res.tailored_score}%",
+                f"{res.base_kw_matched} -> {res.tailored_kw_matched}/{res.total_jd_keywords}",
+                str(res.page_count),
+                str(len(res.dropped_skills)),
+                f"{elapsed:.1f}s",
+            )
     console.print(table)
