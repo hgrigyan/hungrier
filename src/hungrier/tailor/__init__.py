@@ -1,5 +1,4 @@
 from hungrier.tailor.ats_score import (
-    KNOWN_TECH_TERMS,
     ATSAlignmentScore,
     HybridATSScorer,
     canonicalize_skill,
@@ -38,7 +37,6 @@ __all__ = [
     "CourseworkItem",
     "HybridATSScorer",
     "InferredSkillSuggestion",
-    "KNOWN_TECH_TERMS",
     "OllamaResumeTailor",
     "PDFConversionError",
     "ProjectBankEntry",

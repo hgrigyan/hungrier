@@ -19,9 +19,11 @@ from hungrier.tailor.bank import ProjectBankEntry, ResumeBank
 logger = logging.getLogger(__name__)
 
 _METRIC_RE = re.compile(
-    r"(?<![A-Za-z0-9])\d+(?:\.\d+)?(?:[A-Za-z%+/][A-Za-z0-9%+/.-]*)?(?![A-Za-z0-9])",
+    r"(?<![A-Za-z0-9])\d{1,3}(?:,\d{3})+(?:\.\d+)?(?:[A-Za-z%+/][A-Za-z0-9%+/.-]*)?(?![A-Za-z0-9])"
+    r"|(?<![A-Za-z0-9])\d+(?:\.\d+)?(?:[A-Za-z%+/][A-Za-z0-9%+/.-]*)?(?![A-Za-z0-9])",
     re.IGNORECASE,
 )
+_YEAR_RE = re.compile(r"\b(?:19|20)\d{2}\b")
 _MAX_SUMMARY_CHARS = 360
 _MAX_COURSEWORK_CHARS = 230
 _MAX_BULLET_CHARS = 265
@@ -152,7 +154,7 @@ def _humanize_change_bullet(text: str, bank: ResumeBank) -> str:
 
 
 def _extract_metrics(text: str) -> set[str]:
-    return {m.group(0).rstrip(".,;:").lower() for m in _METRIC_RE.finditer(text)}
+    return {m.group(0).replace(",", "").rstrip(".,;:").lower() for m in _METRIC_RE.finditer(text)}
 
 
 def _allowed_project_metrics(entry: ProjectBankEntry) -> set[str]:
@@ -166,7 +168,9 @@ def _allowed_project_metrics(entry: ProjectBankEntry) -> set[str]:
             *entry.extra_facts,
         ]
     )
-    return _extract_metrics(combined)
+    metrics = _extract_metrics(combined)
+    metrics.update(_YEAR_RE.findall(entry.period))
+    return metrics
 
 
 def validate_and_sanitize_plan(
@@ -539,6 +543,7 @@ class OllamaResumeTailor:
             temperature=self.settings.ollama_temperature,
             num_ctx=self.settings.ollama_num_ctx,
             num_predict=self.settings.ollama_num_predict,
+            keep_alive="2m",
         )
         try:
             return TailorPlan.model_validate_json(raw)

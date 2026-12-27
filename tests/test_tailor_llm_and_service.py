@@ -651,3 +651,229 @@ def test_validator_humanizes_project_ids_and_flags_header_like_summary() -> None
     )
     assert fallback_report.fallback_used is True
     assert fallback_plan.summary == bank.default_summary
+
+
+def test_metric_extraction_allows_comma_numbers_and_period_years() -> None:
+    bank = _example_bank()
+    bank.projects[0].period = "2025/2026"
+    bank.projects[0].extra_facts.append("Processed 5,000 events per second in staging.")
+
+    plan = TailorPlan(
+        target_angle="Data Systems",
+        summary="Built streaming pipeline in 2025 handling 5000 events per second.",
+        coursework_order=bank.default_coursework(),
+        selected_projects=[
+            TailoredProjectPlan(
+                project_id=bank.projects[0].id,
+                bullets=["Engineered 2026 streaming pipeline processing 5000 events per second."],
+            ),
+            *[
+                TailoredProjectPlan(project_id=p.id, bullets=list(p.base_bullets[:1]))
+                for p in bank.default_projects()[1:]
+            ],
+        ],
+        skill_rows=bank.default_skill_rows(),
+        changes_summary=["Highlighted throughput"],
+        suggested_inferred_skills=[],
+    )
+    _, report = validate_and_sanitize_plan(plan, bank, locked_text="")
+    assert report.prose_violations == []
+
+
+def test_ollama_resume_tailor_passes_keep_alive_2m() -> None:
+    from hungrier.config import TailorSettings
+    from hungrier.tailor.llm_tailor import OllamaResumeTailor
+
+    bank = _example_bank()
+    captured: dict = {}
+    sample_plan = TailorPlan(
+        target_angle="ML",
+        project_selection_rationale="Keep defaults.",
+        summary=bank.default_summary,
+        coursework_order=bank.default_coursework(),
+        selected_projects=[
+            TailoredProjectPlan(project_id=p.id, bullets=list(p.base_bullets[:1]))
+            for p in bank.default_projects()
+        ],
+        skill_rows=bank.default_skill_rows(),
+        changes_summary=["Adjusted summary"],
+        suggested_inferred_skills=[],
+    )
+
+    class _SpyGateway:
+        def health_check(self) -> bool:
+            return True
+
+        def chat_structured(self, **kwargs) -> str:
+            captured.update(kwargs)
+            return sample_plan.model_dump_json()
+
+    tailor = OllamaResumeTailor(settings=TailorSettings(), gateway=_SpyGateway())
+    job = JobRecord(
+        id=1,
+        dedup_key="k",
+        source="greenhouse",
+        external_id="1",
+        url="https://example.com/1",
+        apply_url="https://example.com/1",
+        title="ML Intern",
+        company="Wise",
+        location="Budapest",
+        description="Python and PyTorch.",
+        first_seen_at="2026-12-24T00:00:00Z",
+    )
+    ats = ATSAlignmentScore(
+        score=70,
+        keyword_coverage=0.8,
+        semantic_raw=0.58,
+        semantic_norm=0.65,
+        matched_in_cv=["Python"],
+    )
+    tailor.generate_plan(job, bank, ats, locked_text="")
+    assert captured["keep_alive"] == "2m"
+
+
+def test_service_retries_parse_error_regression_and_defers_scoring_in_trim_loop(
+    tmp_path: Path,
+) -> None:
+    from hungrier.runtime.ollama import OllamaParseError
+
+    repo_config = Path(__file__).resolve().parents[1] / "config"
+    cfg = load_config(config_dir=repo_config, profile_path=repo_config / "profile.example.yaml")
+    cfg.settings.db_path = tmp_path / "retry_cases.db"
+    cfg.settings.resumes_dir = tmp_path / "resumes"
+    cfg.settings.tailor.bank_path = repo_config / "resume_bank.example.yaml"
+    cfg.settings.tailor.template_path = repo_config / "resume_template.example.docx"
+    cfg.settings.tailor.skip_threshold = 99
+
+    repo = JobRepository(cfg.resolved_db_path())
+    repo.init_schema()
+    jid, _ = repo.upsert_job(
+        RawJob(
+            source="greenhouse",
+            external_id="gh-parse",
+            url="https://example.com/p",
+            apply_url="https://example.com/p",
+            title="ML Intern",
+            company="Wise",
+            location="Budapest",
+            description="Python, PyTorch, Docker.",
+        )
+    )
+
+    def _valid_plan(bank) -> TailorPlan:
+        return TailorPlan(
+            target_angle="ML",
+            summary=bank.default_summary,
+            coursework_order=bank.default_coursework(),
+            selected_projects=[
+                TailoredProjectPlan(project_id=p.id, bullets=list(p.base_bullets))
+                for p in bank.default_projects()
+            ],
+            skill_rows=bank.default_skill_rows(),
+            changes_summary=["Matched ML stack"],
+            suggested_inferred_skills=[],
+        )
+
+    def _fake_pdf(docx_path: Path, pdf_path: Path, timeout_seconds: int = 30) -> Path:
+        pdf_path.write_bytes(b"%PDF-1.4")
+        return pdf_path
+
+    # 1) OllamaParseError on attempt 0 retries on attempt 1
+    parse_feedbacks: list[str] = []
+
+    class _ParseOnceTailor:
+        def generate_plan(self, job, bank, ats_before, locked_text, retry_feedback=""):
+            parse_feedbacks.append(retry_feedback)
+            if len(parse_feedbacks) == 1:
+                raise OllamaParseError("truncated json")
+            return _valid_plan(bank)
+
+    svc1 = ResumeTailorService(
+        config=cfg,
+        repo=repo,
+        scorer=HybridATSScorer(
+            bank=_example_bank(),
+            settings=cfg.settings.tailor,
+            model=_ConstantEmbedder(base_cos=0.50, tailored_cos=0.60),
+        ),
+        tailor=_ParseOnceTailor(),
+        pdf_converter=_fake_pdf,
+        page_counter=lambda _p: 1,
+    )
+    res1 = svc1.tailor_for_job(jid, force=False)
+    assert res1.status == "generated"
+    assert res1.attempts == 2
+    assert "valid" in parse_feedbacks[1].lower() and "json" in parse_feedbacks[1].lower()
+
+    # 2) Slight regression on attempt 0 retries and succeeds when attempt 1 improves
+    reg_feedbacks: list[str] = []
+
+    class _RecoveringEmbedder:
+        def __init__(self) -> None:
+            self.seq = [0.58, 0.50, 0.63]
+            self.idx = 0
+
+        def encode(self, texts: list[str], normalize_embeddings: bool = True) -> np.ndarray:
+            c = self.seq[min(self.idx, len(self.seq) - 1)]
+            self.idx += 1
+            s = float(np.sqrt(max(0.0, 1.0 - c * c)))
+            return np.array([[1.0, 0.0], [c, s]], dtype=np.float32)
+
+    class _OkTailor:
+        def generate_plan(self, job, bank, ats_before, locked_text, retry_feedback=""):
+            reg_feedbacks.append(retry_feedback)
+            return _valid_plan(bank)
+
+    svc2 = ResumeTailorService(
+        config=cfg,
+        repo=repo,
+        scorer=HybridATSScorer(
+            bank=_example_bank(),
+            settings=cfg.settings.tailor,
+            model=_RecoveringEmbedder(),
+        ),
+        tailor=_OkTailor(),
+        pdf_converter=_fake_pdf,
+        page_counter=lambda _p: 1,
+    )
+    res2 = svc2.tailor_for_job(jid, force=False)
+    assert res2.status == "generated"
+    assert res2.attempts == 2
+    assert "regressed" in reg_feedbacks[1].lower()
+
+    # 3) Trim loop scores only ONCE after multi-step trimming finishes
+    score_calls = 0
+
+    class _CountingScorer(HybridATSScorer):
+        def score_cv_against_job(self, cv_text: str, job: JobRecord) -> ATSAlignmentScore:
+            nonlocal score_calls
+            score_calls += 1
+            return super().score_cv_against_job(cv_text, job)
+
+    page_seq = [2, 2, 2, 1]
+    page_idx = 0
+
+    def _trim_pages(_pdf: Path) -> int:
+        nonlocal page_idx
+        val = page_seq[min(page_idx, len(page_seq) - 1)]
+        page_idx += 1
+        return val
+
+    svc3 = ResumeTailorService(
+        config=cfg,
+        repo=repo,
+        scorer=_CountingScorer(
+            bank=_example_bank(),
+            settings=cfg.settings.tailor,
+            model=_ConstantEmbedder(base_cos=0.50, tailored_cos=0.60),
+        ),
+        tailor=_OkTailor(),
+        pdf_converter=_fake_pdf,
+        page_counter=_trim_pages,
+    )
+    res3 = svc3.tailor_for_job(jid, force=True)
+    assert res3.status == "generated"
+    assert res3.page_count == 1
+    # 1 base + 2 LLM attempts + 1 single post-trim score (NOT 2 intermediate trim scores)
+    assert score_calls == 4

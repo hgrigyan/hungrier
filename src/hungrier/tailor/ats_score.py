@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import functools
 import gc
 import hashlib
 import json
 import re
 import tempfile
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -61,7 +63,7 @@ KNOWN_TECH_ALIASES: dict[str, list[str]] = {
     "BigQuery": ["bigquery"],
     "Databricks": ["databricks"],
     "Apache Kafka": ["apache kafka", "kafka"],
-    "PySpark": ["pyspark", "apache spark", "spark sql", "spark streaming"],
+    "PySpark": ["pyspark", "spark (pyspark)", "apache spark", "spark sql", "spark streaming"],
     "Hadoop": ["hadoop"],
     "Docker": ["docker"],
     "Kubernetes": ["kubernetes", "k8s"],
@@ -108,48 +110,71 @@ KNOWN_TECH_ALIASES: dict[str, list[str]] = {
     "Tableau": ["tableau"],
 }
 
-KNOWN_TECH_TERMS: frozenset[str] = frozenset(KNOWN_TECH_ALIASES.keys())
+_C_TERM_PATTERN = re.compile(
+    r"(?<![a-z0-9_+#.-])"
+    r"(?<!\bseries\s)(?<!\boption\s)(?<!\bclass\s)(?<!\bgrade\s)"
+    r"(?<!\bpart\s)(?<!\bsection\s)(?<!\btrack\s)(?<!\btier\s)(?<!\bvitamin\s)"
+    r"c"
+    r"(?:(?<!\(c)|(?!\)))"
+    r"(?!-(?:suite|level)\b)"
+    r"(?![a-z0-9_+#])"
+)
 
 
-def _contains_tech_term(text: str, alias: str) -> bool:
-    cleaned = alias.strip().lower()
-    if not cleaned:
-        return False
-    pattern = rf"(?<![a-z0-9_+#.]){re.escape(cleaned)}(?![a-z0-9_+#])"
-    return bool(re.search(pattern, text.lower()))
+@dataclass(frozen=True)
+class _CompiledTaxonomy:
+    alias_to_canonical: dict[str, str]
+    patterns: tuple[tuple[str, tuple[re.Pattern[str], ...]], ...]
 
 
-def _build_taxonomy(
-    bank: ResumeBank,
-    extra_terms: list[str] | None = None,
-) -> dict[str, list[str]]:
+def _compile_alias_pattern(alias: str) -> re.Pattern[str]:
+    if alias == "c":
+        return _C_TERM_PATTERN
+    return re.compile(rf"(?<![a-z0-9_+#.]){re.escape(alias)}(?![a-z0-9_+#])")
+
+
+@functools.lru_cache(maxsize=64)
+def _get_compiled_taxonomy(
+    bank_skills: tuple[str, ...],
+    extra_terms: tuple[str, ...],
+) -> _CompiledTaxonomy:
     taxonomy: dict[str, list[str]] = {
         canonical: list(aliases) for canonical, aliases in KNOWN_TECH_ALIASES.items()
     }
-    lower_to_canonical = {c.lower(): c for c in taxonomy}
-    alias_to_canonical = {a.lower(): c for c, aliases in taxonomy.items() for a in aliases}
+    alias_to_canonical: dict[str, str] = {}
+    for canonical, aliases in taxonomy.items():
+        alias_to_canonical[canonical.lower()] = canonical
+        for alias in aliases:
+            alias_to_canonical[alias.lower()] = canonical
 
-    for raw in [*bank.all_verified_skills(), *(extra_terms or [])]:
+    for raw in (*bank_skills, *extra_terms):
         cleaned = raw.strip()
         if not cleaned or len(cleaned) > 40:
             continue
         key = cleaned.lower()
-        if key in lower_to_canonical or key in alias_to_canonical:
+        if key in alias_to_canonical:
             continue
         taxonomy[cleaned] = [key]
-        lower_to_canonical[key] = cleaned
-    return taxonomy
+        alias_to_canonical[key] = cleaned
+
+    patterns = tuple(
+        (
+            canonical,
+            tuple(
+                _compile_alias_pattern(alias.strip().lower()) for alias in aliases if alias.strip()
+            ),
+        )
+        for canonical, aliases in taxonomy.items()
+    )
+    return _CompiledTaxonomy(alias_to_canonical=alias_to_canonical, patterns=patterns)
 
 
 def canonicalize_skill(term: str, bank: ResumeBank) -> str | None:
     cleaned = term.strip()
     if not cleaned:
         return None
-    key = cleaned.lower()
-    for canonical, aliases in _build_taxonomy(bank).items():
-        if key == canonical.lower() or key in aliases:
-            return canonical
-    return None
+    compiled = _get_compiled_taxonomy(tuple(bank.all_verified_skills()), ())
+    return compiled.alias_to_canonical.get(cleaned.lower())
 
 
 def find_mentioned_tech_terms(
@@ -157,12 +182,13 @@ def find_mentioned_tech_terms(
     bank: ResumeBank,
     extra_terms: list[str] | None = None,
 ) -> list[str]:
-    taxonomy = _build_taxonomy(bank, extra_terms=extra_terms)
-    found: list[str] = []
-    for canonical, aliases in taxonomy.items():
-        if any(_contains_tech_term(text, alias) for alias in aliases):
-            found.append(canonical)
-    return found
+    compiled = _get_compiled_taxonomy(tuple(bank.all_verified_skills()), tuple(extra_terms or ()))
+    lowered = text.lower()
+    return [
+        canonical
+        for canonical, alias_patterns in compiled.patterns
+        if any(pattern.search(lowered) for pattern in alias_patterns)
+    ]
 
 
 def extract_jd_keywords(
@@ -210,6 +236,7 @@ class HybridATSScorer:
         self.embedding_device = embedding_device
         self._model = model
         self._owns_model = model is None
+        self._jd_vec_cache: dict[str, np.ndarray] = {}
 
     def _ensure_model(self) -> Any:
         if self._model is None:
@@ -219,6 +246,7 @@ class HybridATSScorer:
         return self._model
 
     def release_memory(self) -> None:
+        self._jd_vec_cache.clear()
         if self._owns_model and self._model is not None:
             self._model = None
             gc.collect()
@@ -232,12 +260,25 @@ class HybridATSScorer:
 
     def _cosine_similarity(self, cv_text: str, jd_text: str) -> float:
         model = self._ensure_model()
-        vecs = np.asarray(
-            model.encode([cv_text, jd_text], normalize_embeddings=True),
-            dtype=np.float32,
-        )
-        v1 = vecs[0]
-        v2 = vecs[1]
+        if self._owns_model:
+            v2 = self._jd_vec_cache.get(jd_text)
+            if v2 is None:
+                v2 = np.asarray(
+                    model.encode([jd_text], normalize_embeddings=True, show_progress_bar=False),
+                    dtype=np.float32,
+                )[0]
+                self._jd_vec_cache[jd_text] = v2
+            v1 = np.asarray(
+                model.encode([cv_text], normalize_embeddings=True, show_progress_bar=False),
+                dtype=np.float32,
+            )[0]
+        else:
+            vecs = np.asarray(
+                model.encode([cv_text, jd_text], normalize_embeddings=True),
+                dtype=np.float32,
+            )
+            v1 = vecs[0]
+            v2 = vecs[1]
         denom = float(np.linalg.norm(v1) * np.linalg.norm(v2))
         if denom <= 1e-12:
             return 0.0
