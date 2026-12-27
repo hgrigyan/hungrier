@@ -11,6 +11,8 @@ from hungrier.tailor.llm_tailor import (
     InferredSkillSuggestion,
     TailoredProjectPlan,
     TailorPlan,
+    build_tailor_json_schema,
+    build_tailor_messages,
     validate_and_sanitize_plan,
 )
 from hungrier.tailor.service import ResumeTailorService
@@ -289,6 +291,9 @@ def test_service_retries_once_on_two_page_overflow_and_persists_record(tmp_path:
     assert any("[3/4]" in s for s in steps)
     assert any("[4/4]" in s for s in steps)
     assert result.page_count == 1
+    assert result.attempts == 2
+    assert result.fallback_used is False
+    assert result.prose_violations == []
     assert len(feedbacks) == 2
     assert "2 page" in feedbacks[1].lower()
     assert result.tailored_score > result.base_score
@@ -569,3 +574,80 @@ def test_coursework_cap_enforced_at_230_chars_and_trim_loop_exits_early(tmp_path
     res = svc.tailor_for_job(jid, force=True)
     assert res.status == "failed_page_overflow"
     assert pdf_calls == 2
+
+
+def test_tailor_prompt_is_unbiased_and_schema_orders_projects_before_summary() -> None:
+    bank = _example_bank()
+    schema = build_tailor_json_schema()
+    schema_keys = list(schema["properties"].keys())
+    assert schema_keys.index("project_selection_rationale") < schema_keys.index("selected_projects")
+    assert schema_keys.index("selected_projects") < schema_keys.index("summary")
+    for required_field in (
+        "project_selection_rationale",
+        "selected_projects",
+        "coursework_order",
+        "skill_rows",
+        "changes_summary",
+    ):
+        assert required_field in schema["required"]
+    assert schema["properties"]["coursework_order"]["minItems"] == 1
+    assert schema["properties"]["changes_summary"]["minItems"] == 1
+
+    job = JobRecord(
+        id=1,
+        dedup_key="greenhouse:gh-1",
+        source="greenhouse",
+        external_id="gh-1",
+        url="https://example.com/1",
+        apply_url="https://example.com/1",
+        title="Junior ML Engineer",
+        company="Acme",
+        location="Budapest",
+        description="Python, PyTorch, Docker.",
+        first_seen_at="2026-12-24T00:00:00Z",
+    )
+    ats = ATSAlignmentScore(
+        score=70,
+        keyword_coverage=0.8,
+        semantic_raw=0.58,
+        semantic_norm=0.65,
+        matched_in_cv=["Python", "PyTorch"],
+        missing_but_in_bank=[],
+        missing_from_bank=[],
+        total_jd_keywords=2,
+    )
+    messages = build_tailor_messages(job, bank, ats, locked_text="Education")
+    system_msg = messages[0]["content"]
+    user_msg = messages[1]["content"]
+    assert "Transit Simulator" not in system_msg
+    assert "financial data processing" not in system_msg
+    assert "quantitative systems" not in system_msg
+    assert '"in_base_cv": false' in user_msg
+    assert "Reserve projects available to swap in" in user_msg
+    assert "java_sim_game" in user_msg
+
+
+def test_validator_humanizes_project_ids_and_flags_header_like_summary() -> None:
+    bank = _example_bank()
+    plan = TailorPlan(
+        target_angle="SWE",
+        summary="Alex Example | https://github.com/alex | SWE Intern | Acme | Budapest",
+        coursework_order=bank.default_coursework(),
+        selected_projects=[
+            TailoredProjectPlan(project_id=p.id, bullets=list(p.base_bullets[:1]))
+            for p in bank.default_projects()
+        ],
+        skill_rows=bank.default_skill_rows(),
+        changes_summary=["Swapped 'image_captioner' for 'java_sim_game' to match Java backend"],
+        suggested_inferred_skills=[],
+    )
+    clean, report = validate_and_sanitize_plan(plan, bank, locked_text="")
+    assert any("header" in v.lower() for v in report.prose_violations)
+    assert "java_sim_game" not in clean.changes_summary[0]
+    assert "Transit Network Simulator" in clean.changes_summary[0]
+
+    fallback_plan, fallback_report = validate_and_sanitize_plan(
+        plan, bank, locked_text="", fallback_on_violation=True
+    )
+    assert fallback_report.fallback_used is True
+    assert fallback_plan.summary == bank.default_summary

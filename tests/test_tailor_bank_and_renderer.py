@@ -80,6 +80,11 @@ def test_render_docx_creates_real_clickable_hyperlink_for_project_url(tmp_path: 
     assert "https://example.com/tastespace" in rels_xml
     assert "w:hyperlink" in doc_xml
 
+    extracted = extract_docx_text(out_docx)
+    assert "TasteSpace VAE" in extracted
+    assert "example.com/tastespace" in extracted
+    assert "Anomaly Detection Pipeline" in extracted
+
 
 def test_cleanup_expired_resumes_deletes_old_files_only(tmp_path: Path) -> None:
     old_dir = tmp_path / "10_old_role"
