@@ -25,7 +25,9 @@ def test_load_config_reads_example_profile_and_defaults(tmp_path: Path) -> None:
     assert config.settings.scoring.strong_fit_min == 65
     assert config.settings.scoring.worth_a_shot_min == 45
     assert config.settings.scoring.borderline_min == 30
-    assert config.settings.scoring.ollama_model == "qwen3:8b"
+    assert config.settings.scoring.ollama_model == "gemma4:e4b"
+    assert config.settings.tailor.ollama_model == "qwen3.5:9b"
+    assert "gemma4:e4b" in config.settings.tailor.alternate_models
     assert config.settings.scoring.ollama_think is False
     assert config.settings.scoring.embedding_model == "BAAI/bge-m3"
     weights = config.settings.scoring.rubric_weights

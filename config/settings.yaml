@@ -17,7 +17,7 @@ scoring:
   embedding_min_pos_sim: 0.42
   embedding_min_margin: 0.03
   ollama_host: http://localhost:11434
-  ollama_model: qwen3:8b
+  ollama_model: gemma4:e4b
   ollama_think: false
   ollama_temperature: 0.1
   ollama_num_ctx: 4096
@@ -40,11 +40,13 @@ dashboard:
 tailor:
   bank_path: config/resume_bank.yaml
   template_path: config/resume_template.docx
-  ollama_model: qwen3:8b
+  ollama_model: qwen3.5:9b
+  alternate_models:
+    - gemma4:e4b
   ollama_think: false
   ollama_temperature: 0.15
   ollama_num_ctx: 6144
-  ollama_num_predict: 1200
+  ollama_num_predict: 2048
   ollama_timeout_seconds: 120
   keyword_weight: 0.65
   semantic_weight: 0.35
