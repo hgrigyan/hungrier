@@ -147,7 +147,7 @@ class ScoringSettings(BaseModel):
     embedding_min_pos_sim: float = 0.42
     embedding_min_margin: float = 0.03
     ollama_host: str = "http://localhost:11434"
-    ollama_model: str = "qwen3:8b"
+    ollama_model: str = "gemma4:e4b"
     ollama_think: bool = False
     ollama_temperature: float = 0.1
     ollama_num_ctx: int = 4096
@@ -169,11 +169,12 @@ class DashboardSettings(BaseModel):
 class TailorSettings(BaseModel):
     bank_path: Path = Path("config/resume_bank.yaml")
     template_path: Path = Path("config/resume_template.docx")
-    ollama_model: str = "qwen3:8b"
+    ollama_model: str = "qwen3.5:9b"
+    alternate_models: list[str] = Field(default_factory=lambda: ["gemma4:e4b"])
     ollama_think: bool = False
     ollama_temperature: float = 0.15
     ollama_num_ctx: int = 6144
-    ollama_num_predict: int = 1200
+    ollama_num_predict: int = 2048
     ollama_timeout_seconds: int = 120
     keyword_weight: float = 0.65
     semantic_weight: float = 0.35

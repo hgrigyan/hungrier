@@ -418,10 +418,13 @@ def bot(
             datetime.now().strftime("%Y-%m-%d"),
             notifier,
         ),
-        tailor_fn=lambda job_id, force, on_progress=None: tailor_service.tailor_for_job(
-            job_id,
-            force=force,
-            on_progress=on_progress,
+        tailor_fn=lambda job_id, force, on_progress=None, model_override=None: (
+            tailor_service.tailor_for_job(
+                job_id,
+                force=force,
+                model_override=model_override,
+                on_progress=on_progress,
+            )
         ),
         original_cv_fn=tailor_service.get_or_build_original_pdf,
     )

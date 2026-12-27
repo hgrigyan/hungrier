@@ -270,7 +270,7 @@ def test_ollama_judge_calls_structured_chat_and_handles_parse_and_connection_err
 
     assert evaluation.score == 80
     assert evaluation.tier == JobTier.STRONG_FIT
-    assert captured["model"] == "qwen3:8b"
+    assert captured["model"] == "gemma4:e4b"
     assert captured["think"] is False
     assert captured["format"] == LLMJobAssessment.model_json_schema()
     assert captured["options"]["temperature"] == pytest.approx(0.1)

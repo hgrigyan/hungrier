@@ -537,3 +537,81 @@ def test_format_tailor_caption_never_slices_html_tags_with_heavy_entities() -> N
     import re
 
     assert re.search(r"&(?!amp;|lt;|gt;|quot;|#x27;)", caption) is None
+
+
+def test_bot_tailor_model_switch_command_and_inline_retry_button(tmp_path: Path) -> None:
+    from hungrier.tailor.service import TailorResult
+
+    cfg, repo, jid = _setup(tmp_path)
+    pdf_file = tmp_path / "CV_ModelSwitch.pdf"
+    pdf_file.write_bytes(b"%PDF-1.4")
+    notifier = _FakeNotifier()
+    recorded: list[tuple[int, bool, str | None]] = []
+
+    def _model_tailor(
+        job_id: int,
+        force: bool,
+        on_progress=None,
+        model_override: str | None = None,
+    ) -> TailorResult:
+        recorded.append((job_id, force, model_override))
+        used = model_override or cfg.settings.tailor.ollama_model
+        return TailorResult(
+            job_id=job_id,
+            job_title="ML Engineering Intern",
+            company="Wise",
+            model_used=used,
+            status="generated",
+            base_score=65,
+            tailored_score=78,
+            base_kw_matched=3,
+            tailored_kw_matched=5,
+            total_jd_keywords=6,
+            base_semantic=0.55,
+            tailored_semantic=0.61,
+            page_count=1,
+            pdf_path=pdf_file,
+            changes=["Reordered coursework"],
+        )
+
+    handler = TelegramBotHandler(cfg, repo, notifier, tailor_fn=_model_tailor)
+
+    handler.handle_update(
+        {
+            "update_id": 600,
+            "message": {"chat": {"id": 12345}, "text": f"/tailor {jid} bogusmodel"},
+        }
+    )
+    assert recorded == []
+    assert "Unknown model" in notifier.sent_texts[-1][0]
+
+    repo.record_telegram_message(700, jid)
+    handler.handle_update(
+        {
+            "update_id": 601,
+            "message": {
+                "chat": {"id": 12345},
+                "text": "/tailor gemma --force",
+                "reply_to_message": {"message_id": 700},
+            },
+        }
+    )
+    assert recorded[-1] == (jid, True, "gemma4:e4b")
+    assert "gemma4:e4b" in notifier.sent_pdfs[-1][1]
+    pdf_kb = notifier.sent_pdfs[-1][2]
+    assert pdf_kb is not None
+    assert "act:tailor_alt:" in str(pdf_kb)
+    assert "qwen3.5:9b" in str(pdf_kb)
+
+    handler.handle_update(
+        {
+            "update_id": 602,
+            "callback_query": {
+                "id": "cb-alt-model",
+                "data": f"act:tailor_alt:{jid}:0",
+                "message": {"message_id": 701, "chat": {"id": 12345}},
+            },
+        }
+    )
+    assert recorded[-1] == (jid, True, "qwen3.5:9b")
+    assert "qwen3.5:9b" in notifier.sent_pdfs[-1][1]

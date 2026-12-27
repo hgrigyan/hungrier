@@ -56,6 +56,9 @@ class TailorResult(BaseModel):
     changes: list[str] = Field(default_factory=list)
     inferred_suggestions: list[InferredSkillSuggestion] = Field(default_factory=list)
     dropped_skills: list[str] = Field(default_factory=list)
+    attempts: int = 1
+    prose_violations: list[str] = Field(default_factory=list)
+    fallback_used: bool = False
     note: str = ""
 
 
@@ -286,6 +289,7 @@ class ResumeTailorService:
                 base_semantic=ats_before.semantic_raw,
                 tailored_semantic=ats_before.semantic_raw,
                 page_count=1,
+                attempts=0,
                 note="Base CV is already a strong match with zero missing bank skills.",
             )
 
@@ -297,8 +301,12 @@ class ResumeTailorService:
         ats_after = ats_before
         pages = 0
         dropped_skills: list[str] = []
+        attempts_used = 0
+        prose_violations: list[str] = []
+        fallback_used = False
 
         for attempt in range(2):
+            attempts_used = attempt + 1
             if attempt == 0:
                 _emit(f"[2/4] Generating tailored plan with {model_used}...")
             else:
@@ -328,6 +336,8 @@ class ResumeTailorService:
                 fallback_on_violation=(attempt == 1),
             )
             dropped_skills = list(report.dropped_skills)
+            prose_violations = list(report.prose_violations)
+            fallback_used = report.fallback_used
             _emit("[3/4] Rendering .docx and exporting 1-page PDF...")
             ats_after, pages = self._render_and_score(
                 clean_plan,
@@ -412,6 +422,9 @@ class ResumeTailorService:
                 base_semantic=ats_before.semantic_raw,
                 tailored_semantic=ats_after.semantic_raw,
                 page_count=pages,
+                attempts=attempts_used,
+                prose_violations=prose_violations,
+                fallback_used=fallback_used,
                 note=f"Generated CV spilled onto {pages} pages even after trimming.",
             )
 
@@ -451,6 +464,9 @@ class ResumeTailorService:
                 page_count=pages,
                 inferred_suggestions=final_plan.suggested_inferred_skills,
                 dropped_skills=dropped_skills,
+                attempts=attempts_used,
+                prose_violations=prose_violations,
+                fallback_used=fallback_used,
                 note="Base CV scored higher than tailored draft; kept base CV.",
             )
 
@@ -490,4 +506,7 @@ class ResumeTailorService:
             changes=final_plan.changes_summary,
             inferred_suggestions=final_plan.suggested_inferred_skills,
             dropped_skills=dropped_skills,
+            attempts=attempts_used,
+            prose_violations=prose_violations,
+            fallback_used=fallback_used,
         )

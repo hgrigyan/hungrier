@@ -249,7 +249,7 @@ class HybridATSScorer:
         bank_path: Path,
         cache_path: Path,
     ) -> str:
-        cache_key = f"{_file_sha256(template_path)}:{_file_sha256(bank_path)}"
+        cache_key = f"v2:{_file_sha256(template_path)}:{_file_sha256(bank_path)}"
         if cache_path.exists():
             try:
                 cached = json.loads(cache_path.read_text(encoding="utf-8"))

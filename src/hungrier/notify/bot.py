@@ -3,6 +3,7 @@ from __future__ import annotations
 import html
 import inspect
 import logging
+import re
 import threading
 import time
 from collections.abc import Callable
@@ -32,11 +33,70 @@ BOT_COMMANDS: list[dict[str, str]] = [
     {"command": "top", "description": "Show top 3 unreviewed matches"},
     {"command": "saved", "description": "List saved jobs"},
     {"command": "applied", "description": "List applied jobs"},
-    {"command": "tailor", "description": "Reply to a job card to build a tailored 1-page CV"},
+    {"command": "tailor", "description": "Reply to a job card to tailor a CV (optional: model)"},
     {"command": "original", "description": "Send your default 1-page CV PDF"},
     {"command": "scan", "description": "Run a job scrape and score cycle now"},
     {"command": "digest", "description": "Send the evening digest and offline report"},
 ]
+
+
+_MODEL_TAG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{1,63}$")
+
+
+def _available_tailor_models(config: AppConfig) -> list[str]:
+    ordered = [
+        config.settings.tailor.ollama_model,
+        *config.settings.tailor.alternate_models,
+        config.settings.scoring.ollama_model,
+    ]
+    seen: set[str] = set()
+    result: list[str] = []
+    for model in ordered:
+        cleaned = model.strip()
+        if cleaned and cleaned.lower() not in seen:
+            seen.add(cleaned.lower())
+            result.append(cleaned)
+    return result
+
+
+def _resolve_model_override(token: str, candidates: list[str]) -> str | None:
+    cleaned = token.strip()
+    if not cleaned:
+        return None
+    lower = cleaned.lower()
+    for candidate in candidates:
+        if candidate.lower() == lower:
+            return candidate
+    prefix_matches = [c for c in candidates if c.lower().startswith(lower)]
+    if len(prefix_matches) == 1:
+        return prefix_matches[0]
+    sub_matches = [c for c in candidates if lower in c.lower()]
+    if len(sub_matches) == 1:
+        return sub_matches[0]
+    if ":" in cleaned and _MODEL_TAG_RE.match(cleaned):
+        return cleaned
+    return None
+
+
+def _build_tailor_alt_buttons(
+    job_id: int,
+    used_model: str,
+    candidates: list[str],
+    prefix_label: str,
+) -> list[dict[str, str]]:
+    buttons: list[dict[str, str]] = []
+    for idx, model in enumerate(candidates):
+        if model.lower() == used_model.lower():
+            continue
+        buttons.append(
+            {
+                "text": f"{prefix_label} {model}",
+                "callback_data": f"act:tailor_alt:{job_id}:{idx}",
+            }
+        )
+        if len(buttons) >= 2:
+            break
+    return buttons
 
 
 def _extract_job_id_from_markup(reply_markup: dict[str, Any] | None) -> int | None:
@@ -86,6 +146,7 @@ def _format_tailor_caption(result: Any, max_len: int = 950) -> str:
             f"{result.tailored_kw_matched}/{result.total_jd_keywords} | "
             f"Semantic {result.base_semantic:.2f} -> {result.tailored_semantic:.2f})"
         ),
+        f"Model: <code>{html.escape(result.model_used)}</code>",
     ]
     base_text = "\n".join(lines)
 
@@ -282,6 +343,17 @@ class TelegramBotHandler:
             self._run_tailor(job_id, force=(action == "tailor_force"))
             return
 
+        if action == "tailor_alt":
+            candidates = _available_tailor_models(self.config)
+            idx_raw = parts[3] if len(parts) > 3 else ""
+            if not idx_raw.isdigit() or int(idx_raw) >= len(candidates):
+                self.notifier.answer_callback(cb_id, "Unknown model option.")
+                return
+            chosen_model = candidates[int(idx_raw)]
+            self.notifier.answer_callback(cb_id, f"Tailoring with {chosen_model}...")
+            self._run_tailor(job_id, force=True, model_override=chosen_model)
+            return
+
         self.notifier.answer_callback(cb_id, "Unknown action.")
 
     def _handle_message(self, message: dict[str, Any]) -> None:
@@ -342,12 +414,17 @@ class TelegramBotHandler:
         last_li = html.escape(self.repo.get_state("last_linkedin_ok_at") or "never")
         last_digest = html.escape(self.repo.get_state("last_digest_date") or "never")
 
+        models_line = (
+            f"Models: score=<code>{html.escape(self.config.settings.scoring.ollama_model)}</code>"
+            f" · tailor=<code>{html.escape(self.config.settings.tailor.ollama_model)}</code>"
+        )
         text = "\n".join(
             [
                 "<b>hungrier Status</b>",
                 f"Jobs: {total} total ({pending} pending score)",
                 f"Tracker: {applied} applied · {saved} saved · {denied} denied",
                 f"Laptop: {power} · Ollama: {ollama_state}",
+                models_line,
                 f"Last LinkedIn: {last_li}",
                 f"Last digest: {last_digest}",
             ]
@@ -386,9 +463,11 @@ class TelegramBotHandler:
 
     def _cmd_tailor(self, message: dict[str, Any], text: str) -> None:
         parts = text.split()
+        args = parts[1:]
         job_id: int | None = None
-        if len(parts) >= 2 and parts[1].isdigit():
-            job_id = int(parts[1])
+        if args and args[0].isdigit():
+            job_id = int(args[0])
+            args = args[1:]
         else:
             replied = message.get("reply_to_message")
             if isinstance(replied, dict):
@@ -404,8 +483,22 @@ class TelegramBotHandler:
             )
             return
 
-        force = "--force" in parts[1:] or "force" in [p.lower() for p in parts[1:]]
-        self._run_tailor(job_id, force=force)
+        force = False
+        model_override: str | None = None
+        candidates = _available_tailor_models(self.config)
+        for token in args:
+            lower = token.lower()
+            if lower in {"--force", "force"}:
+                force = True
+                continue
+            resolved = _resolve_model_override(token, candidates)
+            if resolved is None:
+                choices = ", ".join(f"<code>{html.escape(m)}</code>" for m in candidates)
+                self.notifier.send_text(f"Unknown model {html.escape(token)}. Available: {choices}")
+                return
+            model_override = resolved
+
+        self._run_tailor(job_id, force=force, model_override=model_override)
 
     def _delete_message_safe(self, chat_id: str, message_id: int | None) -> None:
         if message_id is None:
@@ -415,7 +508,12 @@ class TelegramBotHandler:
         except TelegramDeliveryError as exc:
             logger.warning("Failed to delete progress message %s: %s", message_id, exc)
 
-    def _run_tailor(self, job_id: int, force: bool = False) -> None:
+    def _run_tailor(
+        self,
+        job_id: int,
+        force: bool = False,
+        model_override: str | None = None,
+    ) -> None:
         if self._tailor_fn is None:
             self.notifier.send_text("CV tailoring is not enabled in this mode.")
             return
@@ -425,8 +523,9 @@ class TelegramBotHandler:
 
         chat_id_str = self.config.secrets.telegram_chat_id.strip()
         job = self.repo.get_job(job_id)
+        active_model = model_override or self.config.settings.tailor.ollama_model
         company_suffix = f" for {html.escape(_truncate(job.company, 50))}" if job else ""
-        header = f"⏳ <b>Tailoring CV{company_suffix}...</b>"
+        header = f"⏳ <b>Tailoring CV{company_suffix} ({html.escape(active_model)})...</b>"
 
         def _execute() -> None:
             progress_msg_id: int | None = None
@@ -447,16 +546,14 @@ class TelegramBotHandler:
                     )
 
                 params = inspect.signature(self._tailor_fn).parameters
-                accepts_progress = "on_progress" in params or any(
-                    p.kind in {inspect.Parameter.VAR_KEYWORD, inspect.Parameter.VAR_POSITIONAL}
-                    for p in params.values()
-                )
+                has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+                kwargs: dict[str, Any] = {}
+                if "on_progress" in params or has_var_kw:
+                    kwargs["on_progress"] = _on_progress
+                if model_override is not None and ("model_override" in params or has_var_kw):
+                    kwargs["model_override"] = model_override
                 try:
-                    result = (
-                        self._tailor_fn(job_id, force, on_progress=_on_progress)
-                        if accepts_progress
-                        else self._tailor_fn(job_id, force)
-                    )
+                    result = self._tailor_fn(job_id, force, **kwargs)
                 except OllamaUnavailableError:
                     self.notifier.send_text(
                         "Ollama is offline on your laptop. Start Ollama and retry."
@@ -469,19 +566,34 @@ class TelegramBotHandler:
                     )
                     return
 
+                candidates = _available_tailor_models(self.config)
                 if result.status == "generated" and result.pdf_path is not None:
-                    self.notifier.send_pdf(result.pdf_path, caption=_format_tailor_caption(result))
+                    alt_row = _build_tailor_alt_buttons(
+                        job_id,
+                        result.model_used,
+                        candidates,
+                        prefix_label="🔄 Retry with",
+                    )
+                    pdf_markup = {"inline_keyboard": [alt_row]} if alt_row else None
+                    self.notifier.send_pdf(
+                        result.pdf_path,
+                        caption=_format_tailor_caption(result),
+                        reply_markup=pdf_markup,
+                    )
                 elif result.status in {"skipped_already_strong", "skipped_no_improvement"}:
-                    reply_markup = {
-                        "inline_keyboard": [
-                            [
-                                {
-                                    "text": "Force Tailor Anyway",
-                                    "callback_data": f"act:tailor_force:{job_id}",
-                                }
-                            ]
-                        ]
-                    }
+                    row = [
+                        {
+                            "text": "Force Tailor Anyway",
+                            "callback_data": f"act:tailor_force:{job_id}",
+                        },
+                        *_build_tailor_alt_buttons(
+                            job_id,
+                            result.model_used,
+                            candidates,
+                            prefix_label="Try",
+                        ),
+                    ]
+                    reply_markup = {"inline_keyboard": [row]}
                     self.notifier.send_text(
                         f"<b>Base CV kept ({result.base_score}% ATS match)</b>\n"
                         f"{html.escape(result.note or 'No rewrite needed.')}",

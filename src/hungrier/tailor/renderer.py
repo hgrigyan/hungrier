@@ -19,6 +19,7 @@ _JINJA_TAG_RE = re.compile(r"\{\{.*?\}\}|\{%.*?%\}")
 _EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
 _PHONE_RE = re.compile(r"(?<!/)\+\d[\d\s\-()]{7,}\d|\b\d{3}[\s\-]\d{3}[\s\-]\d{4}\b")
 _SAFE_SLUG_RE = re.compile(r"[^A-Za-z0-9]+")
+_W_NS = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 
 
 class PDFConversionError(RuntimeError):
@@ -32,16 +33,33 @@ def sanitize_filename_part(value: str, limit: int = 32) -> str:
     return cleaned[:limit].rstrip("_") or "item"
 
 
+def _paragraph_text(paragraph: Any) -> str:
+    parts: list[str] = []
+    for elem in paragraph._p.iter():
+        tag = elem.tag
+        if tag == f"{_W_NS}t" and elem.text:
+            parts.append(elem.text)
+        elif tag == f"{_W_NS}tab":
+            parts.append("\t")
+        elif tag == f"{_W_NS}br":
+            parts.append("\n")
+    return "".join(parts).strip()
+
+
 def extract_docx_text(docx_path: Path) -> str:
     doc = Document(str(docx_path))
     lines: list[str] = []
     for paragraph in doc.paragraphs:
-        text = paragraph.text.strip()
+        text = _paragraph_text(paragraph)
         if text:
             lines.append(text)
     for table in doc.tables:
         for row in table.rows:
-            cells = [cell.text.strip() for cell in row.cells if cell.text.strip()]
+            cells = [
+                " ".join(t for p in cell.paragraphs if (t := _paragraph_text(p)))
+                for cell in row.cells
+            ]
+            cells = [c for c in cells if c]
             if cells:
                 lines.append(" | ".join(cells))
     return "\n".join(lines)
