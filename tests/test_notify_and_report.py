@@ -237,3 +237,65 @@ def test_telegram_chunk_lines_splits_oversized_single_line() -> None:
     chunks = _chunk_lines(["A" * 8000, "B" * 100], max_len=3900)
     assert len(chunks) >= 3
     assert all(len(chunk) <= 3900 for chunk in chunks)
+
+
+@respx.mock
+def test_telegram_handles_invalid_json_ok_false_and_429_retry_after() -> None:
+    import pytest
+
+    from hungrier.notify.telegram import TelegramDeliveryError
+
+    sleeps: list[float] = []
+    calls = 0
+
+    def _rate_limited(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return httpx.Response(
+                429,
+                json={"ok": False, "parameters": {"retry_after": 42}},
+            )
+        return httpx.Response(200, json={"ok": True, "result": {"message_id": 7}})
+
+    respx.post("https://api.telegram.org/botTEST/sendMessage").mock(side_effect=_rate_limited)
+    notifier = TelegramNotifier(bot_token="TEST", chat_id="12345", sleep_fn=sleeps.append)
+    try:
+        msg_id = notifier.send_text("hello")
+        assert msg_id == 7
+        assert sleeps == [15.0]
+        first_client = notifier._client
+        assert first_client is not None
+
+        respx.post("https://api.telegram.org/botTEST/sendMessage").mock(
+            return_value=httpx.Response(200, content=b"not-json")
+        )
+        with pytest.raises(TelegramDeliveryError, match="invalid JSON"):
+            notifier.send_text("bad json")
+        assert notifier._client is first_client
+
+        respx.post("https://api.telegram.org/botTEST/sendMessage").mock(
+            return_value=httpx.Response(200, json={"ok": False, "description": "Bad token TEST"})
+        )
+        with pytest.raises(TelegramDeliveryError) as exc_info:
+            notifier.send_text("ok false")
+        assert "TEST" not in str(exc_info.value)
+    finally:
+        notifier.close()
+    assert notifier._client is None
+
+
+def test_format_job_card_preserves_valid_html_with_heavy_entities() -> None:
+    import re
+
+    from hungrier.notify.telegram import format_job_card
+
+    job = _make_job(
+        99,
+        title="R&D " + ("&" * 100),
+        company="A&B " + ("<" * 60),
+    )
+    card = format_job_card(job)
+    assert len(card) <= 3900
+    assert card.count("<b>") == card.count("</b>")
+    assert re.search(r"&(?!amp;|lt;|gt;|quot;|#x27;)", card) is None

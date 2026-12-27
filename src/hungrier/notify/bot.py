@@ -17,6 +17,7 @@ from hungrier.notify.telegram import (
     TelegramDeliveryError,
     TelegramNotifier,
     _chunk_lines,
+    _escape_within,
     _truncate,
     build_job_keyboard,
     format_job_card,
@@ -116,24 +117,6 @@ def _extract_job_id_from_markup(reply_markup: dict[str, Any] | None) -> int | No
     return None
 
 
-def _escape_within(text: str, max_escaped_len: int) -> str:
-    cleaned = text.strip()
-    if max_escaped_len <= 0:
-        return ""
-    escaped = html.escape(cleaned)
-    if len(escaped) <= max_escaped_len:
-        return escaped
-    lo, hi = 0, len(cleaned)
-    while lo < hi:
-        mid = (lo + hi + 1) // 2
-        candidate = html.escape(f"{cleaned[:mid]}...")
-        if len(candidate) <= max_escaped_len:
-            lo = mid
-        else:
-            hi = mid - 1
-    return html.escape(f"{cleaned[:lo]}...") if lo > 0 else ""
-
-
 def _format_tailor_caption(result: Any, max_len: int = 950) -> str:
     company = _escape_within(result.company, 120)
     title = _escape_within(result.job_title, 160)
@@ -206,6 +189,7 @@ class TelegramBotHandler:
         self._original_cv_fn = original_cv_fn
         self._async_tailor = async_tailor
         self._tailor_lock = threading.Lock()
+        self._scan_lock = threading.Lock()
         self._ollama = ollama_gateway or OllamaGateway(
             host=config.settings.scoring.ollama_host,
             timeout_seconds=config.settings.scoring.ollama_timeout_seconds,
@@ -432,11 +416,11 @@ class TelegramBotHandler:
         self.notifier.send_text(text)
 
     def _cmd_top(self) -> None:
-        candidates = [
-            job
-            for job in self.repo.query_jobs(status=JobStatus.NEW.value, limit=30)
-            if job.tier in {JobTier.STRONG_FIT, JobTier.WORTH_A_SHOT}
-        ][:3]
+        candidates = self.repo.query_jobs(
+            tiers=[JobTier.STRONG_FIT.value, JobTier.WORTH_A_SHOT.value],
+            status=JobStatus.NEW.value,
+            limit=3,
+        )
         if not candidates:
             self.notifier.send_text("No unreviewed strong or worth-a-shot matches right now.")
             return
@@ -555,53 +539,23 @@ class TelegramBotHandler:
                 try:
                     result = self._tailor_fn(job_id, force, **kwargs)
                 except OllamaUnavailableError:
-                    self.notifier.send_text(
+                    self._send_text_safe(
                         "Ollama is offline on your laptop. Start Ollama and retry."
                     )
                     return
                 except Exception as exc:
                     logger.warning("CV tailoring failed for job %s: %s", job_id, exc)
-                    self.notifier.send_text(
+                    self._send_text_safe(
                         f"CV tailoring failed: {html.escape(_truncate(str(exc), 200))}"
                     )
                     return
 
-                candidates = _available_tailor_models(self.config)
-                if result.status == "generated" and result.pdf_path is not None:
-                    alt_row = _build_tailor_alt_buttons(
-                        job_id,
-                        result.model_used,
-                        candidates,
-                        prefix_label="🔄 Retry with",
-                    )
-                    pdf_markup = {"inline_keyboard": [alt_row]} if alt_row else None
-                    self.notifier.send_pdf(
-                        result.pdf_path,
-                        caption=_format_tailor_caption(result),
-                        reply_markup=pdf_markup,
-                    )
-                elif result.status in {"skipped_already_strong", "skipped_no_improvement"}:
-                    row = [
-                        {
-                            "text": "Force Tailor Anyway",
-                            "callback_data": f"act:tailor_force:{job_id}",
-                        },
-                        *_build_tailor_alt_buttons(
-                            job_id,
-                            result.model_used,
-                            candidates,
-                            prefix_label="Try",
-                        ),
-                    ]
-                    reply_markup = {"inline_keyboard": [row]}
-                    self.notifier.send_text(
-                        f"<b>Base CV kept ({result.base_score}% ATS match)</b>\n"
-                        f"{html.escape(result.note or 'No rewrite needed.')}",
-                        reply_markup=reply_markup,
-                    )
-                else:
-                    self.notifier.send_text(
-                        f"Could not generate 1-page CV: {html.escape(result.note or result.status)}"
+                try:
+                    self._deliver_tailor_result(job_id, result)
+                except TelegramDeliveryError as exc:
+                    logger.warning("Failed to deliver tailored CV for job %s: %s", job_id, exc)
+                    self._send_text_safe(
+                        "Could not deliver the CV tailoring result. Check the dashboard or retry."
                     )
             finally:
                 self._tailor_lock.release()
@@ -611,6 +565,50 @@ class TelegramBotHandler:
             threading.Thread(target=_execute, daemon=True).start()
             return
         _execute()
+
+    def _send_text_safe(self, text: str) -> None:
+        try:
+            self.notifier.send_text(text)
+        except TelegramDeliveryError as exc:
+            logger.warning("Failed to send Telegram message: %s", exc)
+
+    def _deliver_tailor_result(self, job_id: int, result: Any) -> None:
+        candidates = _available_tailor_models(self.config)
+        if result.status == "generated" and result.pdf_path is not None:
+            alt_row = _build_tailor_alt_buttons(
+                job_id,
+                result.model_used,
+                candidates,
+                prefix_label="🔄 Retry with",
+            )
+            pdf_markup = {"inline_keyboard": [alt_row]} if alt_row else None
+            self.notifier.send_pdf(
+                result.pdf_path,
+                caption=_format_tailor_caption(result),
+                reply_markup=pdf_markup,
+            )
+        elif result.status in {"skipped_already_strong", "skipped_no_improvement"}:
+            row = [
+                {
+                    "text": "Force Tailor Anyway",
+                    "callback_data": f"act:tailor_force:{job_id}",
+                },
+                *_build_tailor_alt_buttons(
+                    job_id,
+                    result.model_used,
+                    candidates,
+                    prefix_label="Try",
+                ),
+            ]
+            self.notifier.send_text(
+                f"<b>Base CV kept ({result.base_score}% ATS match)</b>\n"
+                f"{html.escape(result.note or 'No rewrite needed.')}",
+                reply_markup={"inline_keyboard": [row]},
+            )
+        else:
+            self.notifier.send_text(
+                f"Could not generate 1-page CV: {html.escape(result.note or result.status)}"
+            )
 
     def _cmd_original(self) -> None:
         if self._original_cv_fn is None:
@@ -627,22 +625,36 @@ class TelegramBotHandler:
         self.notifier.send_pdf(pdf_path, caption="📄 <b>Default CV</b>")
 
     def _cmd_scan(self) -> None:
-        if self._scan_fn is None:
+        scan_fn = self._scan_fn
+        if scan_fn is None:
             self.notifier.send_text("Manual scan is not enabled in this mode.")
             return
-        self.notifier.send_text("Running scan...")
-        try:
-            summary = self._scan_fn()
-        except Exception as exc:
-            logger.warning("Manual /scan failed: %s", exc)
-            self.notifier.send_text(f"Scan failed: {html.escape(_truncate(str(exc), 200))}")
+        if not self._scan_lock.acquire(blocking=False):
+            self.notifier.send_text("A scan is already running. Try again when it finishes.")
             return
-        self.notifier.send_text(
-            f"<b>Scan complete</b>\n"
-            f"New jobs: {summary.collected_new} | Scored: {summary.stage2_scored}\n"
-            f"Strong fits: {summary.strong_fits} | Worth a shot: {summary.worth_a_shot} | "
-            f"Alerts sent: {summary.instant_sent}"
-        )
+
+        def _execute() -> None:
+            try:
+                self._send_text_safe("Running scan...")
+                try:
+                    summary = scan_fn()
+                except Exception as exc:
+                    logger.warning("Manual /scan failed: %s", exc)
+                    self._send_text_safe(f"Scan failed: {html.escape(_truncate(str(exc), 200))}")
+                    return
+                self._send_text_safe(
+                    f"<b>Scan complete</b>\n"
+                    f"New jobs: {summary.collected_new} | Scored: {summary.stage2_scored}\n"
+                    f"Strong fits: {summary.strong_fits} | Worth a shot: {summary.worth_a_shot} | "
+                    f"Alerts sent: {summary.instant_sent}"
+                )
+            finally:
+                self._scan_lock.release()
+
+        if self._async_tailor:
+            threading.Thread(target=_execute, daemon=True).start()
+            return
+        _execute()
 
     def _cmd_digest(self) -> None:
         if self._digest_fn is None:
@@ -666,7 +678,10 @@ class TelegramBotHandler:
             update_id = update.get("update_id")
             if isinstance(update_id, int):
                 self.repo.set_state("telegram_update_offset", str(update_id + 1))
-            self.handle_update(update)
+            try:
+                self.handle_update(update)
+            except Exception:
+                logger.exception("Failed to handle Telegram update %s", update_id)
             processed += 1
         return processed
 

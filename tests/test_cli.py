@@ -129,3 +129,75 @@ def test_build_isolated_benchmark_service_uses_temp_db_and_resumes_dir(tmp_path:
     assert cloned is not None
     assert cloned.title == "Backend Intern"
     assert live_repo.get_latest_tailored_resume(jid) is None
+
+
+def test_process_lock_and_run_cycle_skip_drain_when_bot_running(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from hungrier.cli import _bot_lock_path, _build_tailor_fn
+    from hungrier.runtime.process_lock import ProcessLock, is_lock_held
+
+    cfg = _isolated_config(tmp_path)
+    cfg.secrets.telegram_bot_token = "123:TEST"
+    cfg.secrets.telegram_chat_id = "999"
+    repo = JobRepository(cfg.resolved_db_path())
+    repo.init_schema()
+
+    lock_path = _bot_lock_path(cfg)
+    assert is_lock_held(lock_path) is False
+
+    drain_calls = 0
+
+    class _SpyHandler:
+        def __init__(self, **kwargs) -> None:
+            pass
+
+        def drain_pending_updates(self) -> int:
+            nonlocal drain_calls
+            drain_calls += 1
+            return 0
+
+    monkeypatch.setattr("hungrier.cli.TelegramBotHandler", _SpyHandler)
+    monkeypatch.setattr("hungrier.cli.collect_jobs", lambda **kwargs: (0, 0))
+    monkeypatch.setattr("hungrier.cli.should_send_evening_digest", lambda *a, **kw: False)
+    monkeypatch.setattr(
+        "hungrier.cli.ScoringPipeline",
+        lambda **kwargs: SimpleNamespace(run=lambda **kw: RunSummary()),
+    )
+
+    lock = ProcessLock(lock_path)
+    assert lock.acquire() is True
+    assert is_lock_held(lock_path) is True
+    assert ProcessLock(lock_path).acquire() is False
+
+    try:
+        run_cycle(cfg, repo, dry_run=False, no_notify=False)
+        assert drain_calls == 0
+    finally:
+        lock.release()
+
+    assert is_lock_held(lock_path) is False
+    run_cycle(cfg, repo, dry_run=False, no_notify=False)
+    assert drain_calls == 1
+
+    captured: dict = {}
+
+    class _FakeTailorSvc:
+        def tailor_for_job(self, job_id, force=False, model_override=None, on_progress=None):
+            captured.update(
+                job_id=job_id,
+                force=force,
+                model_override=model_override,
+                on_progress=on_progress,
+            )
+            return "ok"
+
+    cb = lambda _step: None  # noqa: E731
+    tailor_fn = _build_tailor_fn(_FakeTailorSvc())
+    assert tailor_fn(7, True, on_progress=cb, model_override="gemma4:e4b") == "ok"
+    assert captured == {
+        "job_id": 7,
+        "force": True,
+        "model_override": "gemma4:e4b",
+        "on_progress": cb,
+    }

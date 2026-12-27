@@ -615,3 +615,135 @@ def test_bot_tailor_model_switch_command_and_inline_retry_button(tmp_path: Path)
     )
     assert recorded[-1] == (jid, True, "qwen3.5:9b")
     assert "qwen3.5:9b" in notifier.sent_pdfs[-1][1]
+
+
+def test_bot_process_updates_isolates_exceptions_and_keeps_offset(tmp_path: Path) -> None:
+    cfg, repo, _ = _setup(tmp_path)
+    updates = [
+        {"update_id": 800, "message": {"chat": {"id": 12345}, "text": "/scan"}},
+        {"update_id": 801, "message": {"chat": {"id": 12345}, "text": "/help"}},
+    ]
+    notifier = _FakeNotifier(updates=updates)
+
+    def _crashing_scan():
+        raise RuntimeError("boom")
+
+    handler = TelegramBotHandler(cfg, repo, notifier, scan_fn=_crashing_scan)
+
+    orig_handle = handler.handle_update
+
+    def _boom_on_first(update):
+        if update["update_id"] == 800:
+            raise ValueError("corrupted update")
+        orig_handle(update)
+
+    handler.handle_update = _boom_on_first  # type: ignore[method-assign]
+    processed = handler.drain_pending_updates()
+
+    assert processed == 2
+    assert repo.get_state("telegram_update_offset") == "802"
+    assert any("/help" in text for text, _ in notifier.sent_texts)
+
+
+def test_bot_tailor_delivery_error_sends_fallback_and_deletes_progress(tmp_path: Path) -> None:
+    from hungrier.notify.telegram import TelegramDeliveryError
+    from hungrier.tailor.service import TailorResult
+
+    cfg, repo, jid = _setup(tmp_path)
+    pdf_file = tmp_path / "CV_Fail.pdf"
+    pdf_file.write_bytes(b"%PDF-1.4")
+
+    class _FailingPdfNotifier(_FakeNotifier):
+        def send_pdf(self, pdf_path: Path, caption: str, reply_markup: dict | None = None) -> None:
+            raise TelegramDeliveryError("Telegram sendDocument failed with HTTP 400")
+
+    notifier = _FailingPdfNotifier()
+
+    def _ok_tailor(job_id: int, force: bool) -> TailorResult:
+        return TailorResult(
+            job_id=job_id,
+            job_title="ML Engineering Intern",
+            company="Wise",
+            model_used="qwen3:8b",
+            status="generated",
+            base_score=60,
+            tailored_score=80,
+            base_kw_matched=3,
+            tailored_kw_matched=5,
+            total_jd_keywords=6,
+            base_semantic=0.55,
+            tailored_semantic=0.60,
+            page_count=1,
+            pdf_path=pdf_file,
+        )
+
+    handler = TelegramBotHandler(cfg, repo, notifier, tailor_fn=_ok_tailor)
+    handler.handle_update(
+        {
+            "update_id": 810,
+            "message": {"chat": {"id": 12345}, "text": f"/tailor {jid}"},
+        }
+    )
+    assert any("Could not deliver" in text for text, _ in notifier.sent_texts)
+    assert notifier.deleted == [("12345", 101)]
+    assert handler._tailor_lock.locked() is False
+
+
+def test_bot_top_uses_sql_tier_filter_beyond_30_borderline_jobs(tmp_path: Path) -> None:
+    cfg, repo, strong_id = _setup(tmp_path)
+    assessment = repo.get_job(strong_id).assessment
+    assert assessment is not None
+    repo.save_evaluation(
+        strong_id,
+        JobEvaluation(score=50, tier=JobTier.WORTH_A_SHOT, assessment=assessment),
+    )
+    for i in range(35):
+        bid, _ = repo.upsert_job(
+            RawJob(
+                source="greenhouse",
+                external_id=f"border-{i}",
+                url=f"https://example.com/border-{i}",
+                apply_url=f"https://example.com/border-{i}",
+                title=f"Borderline Role {i}",
+                company="OtherCo",
+                location="Remote - EMEA",
+                description="Borderline role description.",
+            )
+        )
+        repo.save_evaluation(
+            bid,
+            JobEvaluation(score=75, tier=JobTier.BORDERLINE, assessment=assessment),
+        )
+
+    notifier = _FakeNotifier()
+    handler = TelegramBotHandler(cfg, repo, notifier)
+    handler.handle_update({"update_id": 820, "message": {"chat": {"id": 12345}, "text": "/top"}})
+    assert notifier.sent_cards == [strong_id]
+
+
+def test_bot_async_scan_guards_against_concurrent_runs(tmp_path: Path) -> None:
+    import threading
+
+    cfg, repo, _ = _setup(tmp_path)
+    notifier = _FakeNotifier()
+    started = threading.Event()
+    release = threading.Event()
+
+    def _slow_scan() -> RunSummary:
+        started.set()
+        release.wait(timeout=2.0)
+        return RunSummary(collected_new=1, stage2_scored=1, strong_fits=1)
+
+    handler = TelegramBotHandler(cfg, repo, notifier, scan_fn=_slow_scan, async_tailor=True)
+    handler.handle_update({"update_id": 830, "message": {"chat": {"id": 12345}, "text": "/scan"}})
+    assert started.wait(timeout=2.0)
+
+    handler.handle_update({"update_id": 831, "message": {"chat": {"id": 12345}, "text": "/scan"}})
+    assert any("already running" in text for text, _ in notifier.sent_texts)
+
+    release.set()
+    for _ in range(40):
+        if any("Scan complete" in text for text, _ in notifier.sent_texts):
+            break
+        threading.Event().wait(0.05)
+    assert any("Scan complete" in text for text, _ in notifier.sent_texts)

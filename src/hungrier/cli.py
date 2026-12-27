@@ -5,6 +5,7 @@ import json
 import logging
 import tempfile
 import time
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated
@@ -21,6 +22,7 @@ from hungrier.notify.bot import TelegramBotHandler
 from hungrier.notify.report import render_mobile_report
 from hungrier.notify.telegram import TelegramDeliveryError, TelegramNotifier
 from hungrier.runtime.power import is_on_ac_power
+from hungrier.runtime.process_lock import ProcessLock, is_lock_held
 from hungrier.runtime.scheduler import (
     DEFAULT_BOT_TASK_NAME,
     DEFAULT_TASK_NAME,
@@ -71,6 +73,27 @@ def _build_notifier(config: AppConfig) -> TelegramNotifier | None:
     )
 
 
+def _bot_lock_path(config: AppConfig) -> Path:
+    return config.resolved_db_path().parent / ".bot.lock"
+
+
+def _build_tailor_fn(tailor_service: ResumeTailorService):
+    def _tailor(
+        job_id: int,
+        force: bool,
+        on_progress: Callable[[str], None] | None = None,
+        model_override: str | None = None,
+    ):
+        return tailor_service.tailor_for_job(
+            job_id,
+            force=force,
+            model_override=model_override,
+            on_progress=on_progress,
+        )
+
+    return _tailor
+
+
 def collect_jobs(
     config: AppConfig,
     repo: JobRepository,
@@ -95,11 +118,8 @@ def collect_jobs(
         li_jobs, _ = li_collector.collect(limit_override=linkedin_limit)
         raw_jobs.extend(li_jobs)
 
-    new_count = 0
-    for job in raw_jobs:
-        _, is_new = repo.upsert_job(job)
-        if is_new:
-            new_count += 1
+    results = repo.upsert_jobs(raw_jobs)
+    new_count = sum(1 for _, is_new in results if is_new)
     return len(raw_jobs), new_count
 
 
@@ -157,61 +177,63 @@ def run_cycle(
         repo.mark_expired_resumes(expired_paths)
 
     notifier = None if (dry_run or no_notify) else _build_notifier(config)
-    if notifier is not None and drain_telegram:
-        try:
-            tailor_service = ResumeTailorService(config=config, repo=repo)
-            TelegramBotHandler(
-                config=config,
-                repo=repo,
-                notifier=notifier,
-                tailor_fn=lambda job_id, force, on_progress=None: tailor_service.tailor_for_job(
-                    job_id,
-                    force=force,
-                    on_progress=on_progress,
-                ),
-                original_cv_fn=tailor_service.get_or_build_original_pdf,
-            ).drain_pending_updates()
-        except TelegramDeliveryError as exc:
-            logging.getLogger(__name__).warning("Failed to drain Telegram updates: %s", exc)
+    try:
+        if notifier is not None and drain_telegram and not is_lock_held(_bot_lock_path(config)):
+            try:
+                tailor_service = ResumeTailorService(config=config, repo=repo)
+                TelegramBotHandler(
+                    config=config,
+                    repo=repo,
+                    notifier=notifier,
+                    tailor_fn=_build_tailor_fn(tailor_service),
+                    original_cv_fn=tailor_service.get_or_build_original_pdf,
+                ).drain_pending_updates()
+            except TelegramDeliveryError as exc:
+                logging.getLogger(__name__).warning("Failed to drain Telegram updates: %s", exc)
 
-    total, new_count = collect_jobs(
-        config=config,
-        repo=repo,
-        include_linkedin=not skip_linkedin,
-        include_ats=not skip_ats,
-        linkedin_limit=linkedin_limit,
-    )
-    pipeline = ScoringPipeline(repo=repo, profile=config.profile, settings=config.settings.scoring)
-    summary = pipeline.run(force_llm=force_llm)
-    summary.collected_total = total
-    summary.collected_new = new_count
-
-    now_local = datetime.now()
-    today_str = now_local.strftime("%Y-%m-%d")
-
-    strong_fits = repo.list_unnotified_strong_fits()
-    if strong_fits and notifier is not None:
-        summary.instant_sent = notifier.send_instant_alerts(
-            strong_fits,
-            report_date=today_str,
-            on_sent=lambda job_id: repo.mark_instant_notified([job_id]),
-            on_message_sent=repo.record_telegram_message,
+        total, new_count = collect_jobs(
+            config=config,
+            repo=repo,
+            include_linkedin=not skip_linkedin,
+            include_ats=not skip_ats,
+            linkedin_limit=linkedin_limit,
         )
-
-    last_digest_date = repo.get_state("last_digest_date")
-    if (
-        not summary.deferred_on_battery
-        and not summary.ollama_unavailable
-        and should_send_evening_digest(
-            now_local,
-            config.settings.schedule.digest_hour,
-            last_digest_date,
+        pipeline = ScoringPipeline(
+            repo=repo, profile=config.profile, settings=config.settings.scoring
         )
-    ):
-        _, _, summary.digest_sent = _deliver_evening_digest(config, repo, today_str, notifier)
+        summary = pipeline.run(force_llm=force_llm)
+        summary.collected_total = total
+        summary.collected_new = new_count
 
-    repo.set_state("last_run_at", datetime.now(UTC).isoformat())
-    return summary
+        now_local = datetime.now()
+        today_str = now_local.strftime("%Y-%m-%d")
+
+        strong_fits = repo.list_unnotified_strong_fits()
+        if strong_fits and notifier is not None:
+            summary.instant_sent = notifier.send_instant_alerts(
+                strong_fits,
+                report_date=today_str,
+                on_sent=lambda job_id: repo.mark_instant_notified([job_id]),
+                on_message_sent=repo.record_telegram_message,
+            )
+
+        last_digest_date = repo.get_state("last_digest_date")
+        if (
+            not summary.deferred_on_battery
+            and not summary.ollama_unavailable
+            and should_send_evening_digest(
+                now_local,
+                config.settings.schedule.digest_hour,
+                last_digest_date,
+            )
+        ):
+            _, _, summary.digest_sent = _deliver_evening_digest(config, repo, today_str, notifier)
+
+        repo.set_state("last_run_at", datetime.now(UTC).isoformat())
+        return summary
+    finally:
+        if notifier is not None:
+            notifier.close()
 
 
 @app.callback()
@@ -227,7 +249,7 @@ def status(
     repo = JobRepository(config.resolved_db_path())
     repo.init_schema()
     total_jobs = repo.count_total_jobs()
-    pending_s0 = len(repo.list_pending_stage0())
+    pending_s0 = repo.count_pending_stage0()
     pending_score = repo.count_pending_scoring()
     last_li = repo.get_state("last_linkedin_ok_at") or "never"
     last_digest = repo.get_state("last_digest_date") or "never"
@@ -362,7 +384,13 @@ def digest(
             raise typer.Exit(code=1)
 
     today_str = datetime.now().strftime("%Y-%m-%d")
-    report_path, visible_count, sent = _deliver_evening_digest(config, repo, today_str, notifier)
+    try:
+        report_path, visible_count, sent = _deliver_evening_digest(
+            config, repo, today_str, notifier
+        )
+    finally:
+        if notifier is not None:
+            notifier.close()
     console.print(f"Saved report to {report_path} ({visible_count} visible jobs).")
     if sent:
         console.print("Evening digest sent to Telegram.")
@@ -418,23 +446,28 @@ def bot(
             datetime.now().strftime("%Y-%m-%d"),
             notifier,
         ),
-        tailor_fn=lambda job_id, force, on_progress=None, model_override=None: (
-            tailor_service.tailor_for_job(
-                job_id,
-                force=force,
-                model_override=model_override,
-                on_progress=on_progress,
-            )
-        ),
+        tailor_fn=_build_tailor_fn(tailor_service),
         original_cv_fn=tailor_service.get_or_build_original_pdf,
     )
     if once:
-        count = handler.drain_pending_updates()
+        try:
+            count = handler.drain_pending_updates()
+        finally:
+            notifier.close()
         console.print(f"Processed {count} queued Telegram update(s).")
         return
 
-    console.print("Starting hungrier Telegram bot poller (Ctrl+C to stop)...")
-    handler.run_polling_loop()
+    lock = ProcessLock(_bot_lock_path(config))
+    if not lock.acquire():
+        notifier.close()
+        console.print("Another hungrier bot instance is already running.")
+        raise typer.Exit(code=1)
+    try:
+        console.print("Starting hungrier Telegram bot poller (Ctrl+C to stop)...")
+        handler.run_polling_loop()
+    finally:
+        lock.release()
+        notifier.close()
 
 
 @app.command("install-bot-task")
@@ -479,7 +512,7 @@ def serve(
     web_app = create_app(
         repo=repo,
         config=config,
-        scan_callback=lambda: run_cycle(config=config, repo=repo),
+        scan_callback=lambda: run_cycle(config=config, repo=repo, drain_telegram=False),
         tailor_callback=lambda job_id, force: tailor_service.tailor_for_job(job_id, force=force),
     )
     console.print(f"Serving hungrier dashboard at http://{bind_host}:{bind_port}")
