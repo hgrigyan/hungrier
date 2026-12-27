@@ -9,10 +9,13 @@ import httpx
 
 from hungrier.collectors.base import JobSource, html_to_clean_text, is_location_in_scope
 from hungrier.config import PreferencesConfig, SourceBoardConfig
+from hungrier.http_retry import RETRYABLE_STATUS_CODES, retry_delay_for
 from hungrier.models import RawJob
 
 logger = logging.getLogger(__name__)
 MAX_CONCURRENT_BOARDS = 8
+MAX_ATS_RETRY_AFTER_SECONDS = 5.0
+_ATS_USER_AGENT = "hungrier/0.1 (local job collector)"
 
 
 def _parse_iso_datetime(value: str | None) -> datetime | None:
@@ -46,17 +49,25 @@ class _BaseATSCollector:
 
     async def _get_json(self, url: str, params: dict[str, str] | None = None) -> Any:
         for attempt in range(2):
-            response = await self.client.get(url, params=params)
-            if response.status_code in {429, 500, 502, 503, 504} and attempt == 0:
-                await asyncio.sleep(1.0)
+            try:
+                response = await self.client.get(url, params=params)
+            except httpx.TransportError:
+                if attempt == 0:
+                    await asyncio.sleep(1.0)
+                    continue
+                raise
+            if response.status_code in RETRYABLE_STATUS_CODES and attempt == 0:
+                await asyncio.sleep(
+                    retry_delay_for(response, default=1.0, cap=MAX_ATS_RETRY_AFTER_SECONDS)
+                )
                 continue
             response.raise_for_status()
             return response.json()
         return {}
 
-    def _keep_if_in_scope(self, job: RawJob) -> RawJob | None:
-        allowed, _ = is_location_in_scope(job.location, job.workplace_type, self.preferences)
-        return job if allowed else None
+    def _is_in_scope(self, location: str, workplace_type: str | None) -> bool:
+        allowed, _ = is_location_in_scope(location, workplace_type, self.preferences)
+        return allowed
 
 
 class GreenhouseCollector(_BaseATSCollector):
@@ -72,24 +83,26 @@ class GreenhouseCollector(_BaseATSCollector):
             if not isinstance(item, dict) or item.get("id") is None:
                 continue
             loc_obj = item.get("location")
-            location = loc_obj.get("name") if isinstance(loc_obj, dict) else str(loc_obj or "")
+            location = str(loc_obj.get("name") if isinstance(loc_obj, dict) else loc_obj or "")
+            workplace_type = "remote" if "remote" in location.lower() else None
+            if not self._is_in_scope(location, workplace_type):
+                continue
             job_url = str(item.get("absolute_url") or "")
-            job = RawJob(
-                source="greenhouse",
-                external_id=str(item["id"]),
-                url=job_url,
-                apply_url=job_url,
-                title=str(item.get("title") or ""),
-                company=self.board.company,
-                location=location or "",
-                workplace_type="remote" if "remote" in (location or "").lower() else None,
-                description=html_to_clean_text(str(item.get("content") or "")),
-                posted_at=_parse_iso_datetime(item.get("updated_at")),
-                raw_metadata={"board_slug": self.board.slug},
+            results.append(
+                RawJob(
+                    source="greenhouse",
+                    external_id=str(item["id"]),
+                    url=job_url,
+                    apply_url=job_url,
+                    title=str(item.get("title") or ""),
+                    company=self.board.company,
+                    location=location,
+                    workplace_type=workplace_type,
+                    description=html_to_clean_text(str(item.get("content") or "")),
+                    posted_at=_parse_iso_datetime(item.get("updated_at")),
+                    raw_metadata={"board_slug": self.board.slug},
+                )
             )
-            kept = self._keep_if_in_scope(job)
-            if kept is not None:
-                results.append(kept)
         return results
 
 
@@ -106,8 +119,11 @@ class LeverCollector(_BaseATSCollector):
             if not isinstance(item, dict) or item.get("id") is None:
                 continue
             categories = item.get("categories")
-            location = categories.get("location") if isinstance(categories, dict) else ""
+            location = str(categories.get("location") or "") if isinstance(categories, dict) else ""
             workplace = item.get("workplaceType")
+            workplace_type = workplace.lower() if isinstance(workplace, str) else None
+            if not self._is_in_scope(location, workplace_type):
+                continue
             hosted_url = str(item.get("hostedUrl") or "")
             apply_url = str(item.get("applyUrl") or hosted_url)
             description = str(
@@ -123,22 +139,21 @@ class LeverCollector(_BaseATSCollector):
                 ]
                 description = "\n\n".join([description, *sections]).strip()
 
-            job = RawJob(
-                source=self.board.provider,
-                external_id=str(item["id"]),
-                url=hosted_url,
-                apply_url=apply_url,
-                title=str(item.get("text") or ""),
-                company=self.board.company,
-                location=str(location or ""),
-                workplace_type=workplace.lower() if isinstance(workplace, str) else None,
-                description=description,
-                posted_at=_parse_epoch_ms(item.get("createdAt")),
-                raw_metadata={"board_slug": self.board.slug},
+            results.append(
+                RawJob(
+                    source=self.board.provider,
+                    external_id=str(item["id"]),
+                    url=hosted_url,
+                    apply_url=apply_url,
+                    title=str(item.get("text") or ""),
+                    company=self.board.company,
+                    location=location,
+                    workplace_type=workplace_type,
+                    description=description,
+                    posted_at=_parse_epoch_ms(item.get("createdAt")),
+                    raw_metadata={"board_slug": self.board.slug},
+                )
             )
-            kept = self._keep_if_in_scope(job)
-            if kept is not None:
-                results.append(kept)
         return results
 
 
@@ -166,28 +181,29 @@ class AshbyCollector(_BaseATSCollector):
                 if is_remote_flag
                 else (workplace.lower() if isinstance(workplace, str) else None)
             )
+            if not self._is_in_scope(location, resolved_wp):
+                continue
             apply_url = str(item.get("applyUrl") or job_url)
             description = str(
                 item.get("descriptionPlain")
                 or html_to_clean_text(str(item.get("descriptionHtml") or ""))
             )
 
-            job = RawJob(
-                source="ashby",
-                external_id=str(ext_id),
-                url=job_url,
-                apply_url=apply_url,
-                title=str(item.get("title") or ""),
-                company=self.board.company,
-                location=location,
-                workplace_type=resolved_wp,
-                description=description,
-                posted_at=_parse_iso_datetime(item.get("publishedAt")),
-                raw_metadata={"board_slug": self.board.slug},
+            results.append(
+                RawJob(
+                    source="ashby",
+                    external_id=str(ext_id),
+                    url=job_url,
+                    apply_url=apply_url,
+                    title=str(item.get("title") or ""),
+                    company=self.board.company,
+                    location=location,
+                    workplace_type=resolved_wp,
+                    description=description,
+                    posted_at=_parse_iso_datetime(item.get("publishedAt")),
+                    raw_metadata={"board_slug": self.board.slug},
+                )
             )
-            kept = self._keep_if_in_scope(job)
-            if kept is not None:
-                results.append(kept)
         return results
 
 
@@ -232,7 +248,11 @@ async def fetch_all_ats_boards(
     if client is not None:
         batches = await asyncio.gather(*(_fetch_one(b, client) for b in boards))
     else:
-        async with httpx.AsyncClient(timeout=20.0, follow_redirects=False) as owned_client:
+        async with httpx.AsyncClient(
+            timeout=20.0,
+            follow_redirects=False,
+            headers={"User-Agent": _ATS_USER_AGENT},
+        ) as owned_client:
             batches = await asyncio.gather(*(_fetch_one(b, owned_client) for b in boards))
 
     return [job for batch in batches for job in batch]

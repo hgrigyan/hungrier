@@ -311,3 +311,52 @@ def test_build_bot_task_xml_uses_logon_trigger_and_no_timeout(tmp_path: Path) ->
     assert "<UserId>HOST\\tester</UserId>" in xml
     assert "<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>" in xml
     assert "<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>" in xml
+
+
+def test_pipeline_unloads_ollama_model_only_when_stage2_scored_jobs(tmp_path: Path) -> None:
+    repo = JobRepository(tmp_path / "unload.db")
+    repo.init_schema()
+    _seed_job(repo, "j1", "ML Engineering Intern")
+
+    unloaded: list[str] = []
+
+    class _PassEmbedder:
+        def score_jobs(self, jobs: list[JobRecord]):
+            return [
+                (
+                    j.id,
+                    EmbeddingResult(max_pos_sim=0.7, max_neg_sim=0.3, margin=0.4, passed=True),
+                )
+                for j in jobs
+            ]
+
+        def release_memory(self) -> None:
+            pass
+
+    class _FakeGateway:
+        def unload_model(self, model: str) -> None:
+            unloaded.append(model)
+
+    class _OkJudge:
+        gateway = _FakeGateway()
+
+        def evaluate(self, job: JobRecord) -> JobEvaluation:
+            return _strong_eval()
+
+    settings = ScoringSettings(ollama_model="gemma4:e4b")
+    pipeline = ScoringPipeline(
+        repo=repo,
+        profile=_profile(),
+        settings=settings,
+        embedder=_PassEmbedder(),
+        judge=_OkJudge(),
+        power_fn=lambda: True,
+    )
+    summary = pipeline.run()
+    assert summary.stage2_scored == 1
+    assert unloaded == ["gemma4:e4b"]
+
+    unloaded.clear()
+    summary2 = pipeline.run()
+    assert summary2.stage2_scored == 0
+    assert unloaded == []

@@ -354,3 +354,143 @@ async def test_ats_collectors_handle_lever_eu_lists_and_malformed_items() -> Non
     assert jobs[0].source == "lever_eu"
     assert "Requirements" in jobs[0].description
     assert "- Python" in jobs[0].description
+
+
+@respx.mock
+async def test_ats_collectors_skip_html_parsing_for_out_of_scope_locations(monkeypatch) -> None:
+    import hungrier.collectors.ats as ats_mod
+
+    parsed_htmls: list[str] = []
+    real_parse = ats_mod.html_to_clean_text
+
+    def _spy_parse(raw: str) -> str:
+        parsed_htmls.append(raw)
+        return real_parse(raw)
+
+    monkeypatch.setattr(ats_mod, "html_to_clean_text", _spy_parse)
+
+    respx.get("https://boards-api.greenhouse.io/v1/boards/wise/jobs?content=true").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "jobs": [
+                    {
+                        "id": 1,
+                        "title": "US Role",
+                        "absolute_url": "https://example.com/1",
+                        "location": {"name": "Austin, TX"},
+                        "content": "<p>SKIP_GH</p>",
+                    },
+                    {
+                        "id": 2,
+                        "title": "Budapest Role",
+                        "absolute_url": "https://example.com/2",
+                        "location": {"name": "Budapest, Hungary"},
+                        "content": "<p>KEEP_GH</p>",
+                    },
+                ]
+            },
+        )
+    )
+    respx.get("https://api.lever.co/v0/postings/levco?mode=json").mock(
+        return_value=httpx.Response(
+            200,
+            json=[
+                {
+                    "id": "l1",
+                    "text": "London Onsite",
+                    "hostedUrl": "https://example.com/l1",
+                    "workplaceType": "onsite",
+                    "categories": {"location": "London, UK"},
+                    "description": "<p>SKIP_LEVER</p>",
+                }
+            ],
+        )
+    )
+    respx.get("https://api.ashbyhq.com/posting-api/job-board/ashco").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "jobs": [
+                    {
+                        "id": "a1",
+                        "title": "NYC Role",
+                        "jobUrl": "https://example.com/a1",
+                        "location": "New York, United States",
+                        "descriptionHtml": "<p>SKIP_ASHBY</p>",
+                    }
+                ]
+            },
+        )
+    )
+
+    boards = [
+        SourceBoardConfig(provider="greenhouse", slug="wise", company="Wise"),
+        SourceBoardConfig(provider="lever", slug="levco", company="LevCo"),
+        SourceBoardConfig(provider="ashby", slug="ashco", company="AshCo"),
+    ]
+    async with httpx.AsyncClient() as client:
+        jobs = await fetch_all_ats_boards(boards, _sample_preferences(), client)
+
+    assert len(jobs) == 1
+    assert parsed_htmls == ["<p>KEEP_GH</p>"]
+
+
+@respx.mock
+async def test_ats_retries_transport_error_honors_429_cap_and_sets_user_agent(monkeypatch) -> None:
+    import hungrier.collectors.ats as ats_mod
+
+    sleeps: list[float] = []
+
+    async def _fake_sleep(delay: float) -> None:
+        sleeps.append(delay)
+
+    monkeypatch.setattr(ats_mod.asyncio, "sleep", _fake_sleep)
+
+    gh_calls = 0
+
+    def _gh_side_effect(request: httpx.Request) -> httpx.Response:
+        nonlocal gh_calls
+        gh_calls += 1
+        assert "hungrier" in request.headers.get("user-agent", "").lower()
+        if gh_calls == 1:
+            raise httpx.ConnectError("transient")
+        return httpx.Response(
+            200,
+            json={
+                "jobs": [
+                    {
+                        "id": 9,
+                        "title": "ML Intern",
+                        "absolute_url": "https://example.com/9",
+                        "location": {"name": "Budapest"},
+                        "content": "<p>Python</p>",
+                    }
+                ]
+            },
+        )
+
+    ash_calls = 0
+
+    def _ash_side_effect(request: httpx.Request) -> httpx.Response:
+        nonlocal ash_calls
+        ash_calls += 1
+        if ash_calls == 1:
+            return httpx.Response(429, headers={"Retry-After": "30"})
+        return httpx.Response(200, json={"jobs": []})
+
+    respx.get("https://boards-api.greenhouse.io/v1/boards/retryco/jobs?content=true").mock(
+        side_effect=_gh_side_effect
+    )
+    respx.get("https://api.ashbyhq.com/posting-api/job-board/rateco").mock(
+        side_effect=_ash_side_effect
+    )
+
+    boards = [
+        SourceBoardConfig(provider="greenhouse", slug="retryco", company="RetryCo"),
+        SourceBoardConfig(provider="ashby", slug="rateco", company="RateCo"),
+    ]
+    jobs = await fetch_all_ats_boards(boards, _sample_preferences())
+    assert len(jobs) == 1
+    assert 1.0 in sleeps
+    assert 5.0 in sleeps

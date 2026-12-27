@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import functools
 import html
 import re
 from typing import Protocol
@@ -9,13 +10,23 @@ from bs4 import BeautifulSoup
 from hungrier.config import PreferencesConfig
 from hungrier.models import RawJob
 
-_US_ONLY_PATTERNS = (
-    r"\bremote\s*[-–/(]*\s*us\b",
-    r"\bus\s+only\b",
-    r"\bu\.s\.\s+only\b",
-    r"\bunited states\b",
-    r"\busa\b",
+_US_ONLY_REGEXES = tuple(
+    re.compile(pattern)
+    for pattern in (
+        r"\bremote\s*[-–/(]*\s*us\b",
+        r"\bus\s+only\b",
+        r"\bu\.s\.\s+only\b",
+        r"\bunited states\b",
+        r"\busa\b",
+    )
 )
+_WS_RE = re.compile(r"\s+")
+_LOCATION_SPLIT_RE = re.compile(r"[;|]")
+
+
+@functools.lru_cache(maxsize=512)
+def _word_token_regex(cleaned_lower: str) -> re.Pattern[str]:
+    return re.compile(rf"\b{re.escape(cleaned_lower)}\b")
 
 
 class JobSource(Protocol):
@@ -34,7 +45,7 @@ def html_to_clean_text(raw_html: str) -> str:
         if text:
             li.replace_with(f"\n- {text}\n")
     text = soup.get_text("\n")
-    lines = [re.sub(r"\s+", " ", line).strip() for line in text.splitlines()]
+    lines = [_WS_RE.sub(" ", line).strip() for line in text.splitlines()]
     non_empty = [line for line in lines if line]
     return "\n".join(non_empty)
 
@@ -43,12 +54,14 @@ def contains_word_token(haystack: str, needle: str) -> bool:
     cleaned = needle.strip().lower()
     if not cleaned:
         return False
-    return bool(re.search(rf"\b{re.escape(cleaned)}\b", haystack.lower()))
+    return bool(_word_token_regex(cleaned).search(haystack.lower()))
 
 
 def find_matching_keyword(text: str, keywords: list[str]) -> str | None:
+    lowered = text.lower()
     for keyword in keywords:
-        if contains_word_token(text, keyword):
+        cleaned = keyword.strip().lower()
+        if cleaned and _word_token_regex(cleaned).search(lowered):
             return keyword
     return None
 
@@ -61,8 +74,8 @@ def _is_segment_in_scope(
     loc_lower = segment.lower().strip()
     wp_lower = (workplace_type or "").lower().strip()
 
-    for pattern in _US_ONLY_PATTERNS:
-        if re.search(pattern, loc_lower):
+    for pattern in _US_ONLY_REGEXES:
+        if pattern.search(loc_lower):
             return False, "us_only"
 
     for city in preferences.accepted_onsite_cities:
@@ -92,7 +105,7 @@ def is_location_in_scope(
     workplace_type: str | None,
     preferences: PreferencesConfig,
 ) -> tuple[bool, str]:
-    segments = [part.strip() for part in re.split(r"[;|]", location or "") if part.strip()]
+    segments = [part.strip() for part in _LOCATION_SPLIT_RE.split(location or "") if part.strip()]
     if not segments:
         return _is_segment_in_scope("", workplace_type, preferences)
 

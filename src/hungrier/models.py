@@ -32,6 +32,7 @@ class JobStatus(StrEnum):
 
 
 DIRECT_ATS_SOURCES = frozenset({"greenhouse", "lever", "lever_eu", "ashby"})
+MIN_DESCRIPTION_CHARS = 40
 
 
 class RawJob(BaseModel):

@@ -238,3 +238,108 @@ def test_rubric_weights_rejects_invalid_sum() -> None:
             role_alignment=0.2,
             practical_fit=0.1,
         )
+
+
+def test_repository_batch_writes_url_index_tier_filter_and_normcase_expiry(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import os
+    import sqlite3
+
+    repo = JobRepository(tmp_path / "batch.db")
+    repo.init_schema()
+
+    with sqlite3.connect(repo.db_path) as conn:
+        indexes = {
+            row[0]
+            for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'index'"
+            ).fetchall()
+        }
+    assert "idx_jobs_url" in indexes
+
+    raw_batch = [
+        RawJob(
+            source="greenhouse",
+            external_id=f"b-{i}",
+            url=f"https://example.com/b-{i}",
+            apply_url=f"https://example.com/b-{i}",
+            title=f"Intern {i}",
+            company="Wise",
+            location="Budapest",
+            description="Long enough description for batch stage 0 testing in Budapest.",
+        )
+        for i in range(3)
+    ]
+    results = repo.upsert_jobs(raw_batch)
+    assert len(results) == 3
+    assert all(is_new for _, is_new in results)
+    assert repo.count_pending_stage0() == 3
+
+    job_ids = [jid for jid, _ in results]
+    repo.save_stage0_batch([(jid, Stage0Result(passed=True)) for jid in job_ids])
+    assert repo.count_pending_stage0() == 0
+
+    repo.save_embeddings_batch(
+        [
+            (jid, EmbeddingResult(max_pos_sim=0.7, max_neg_sim=0.2, margin=0.5, passed=True))
+            for jid in job_ids
+        ]
+    )
+    assert len(repo.list_pending_scoring()) == 3
+
+    assessment = LLMJobAssessment(
+        why_it_fits=["Python fit"],
+        red_flags=[],
+        role_category="ml_ai",
+        blocked_language_required="none",
+        seniority_fit="intern_entry",
+        is_actual_programming=True,
+        work_auth_eligibility="eligible",
+        work_auth_note="ok",
+        skills_overlap=4,
+        seniority_fit_score=4,
+        role_alignment=4,
+        practical_fit=4,
+    )
+    repo.save_evaluation(
+        job_ids[0], JobEvaluation(score=80, tier=JobTier.STRONG_FIT, assessment=assessment)
+    )
+    repo.save_evaluation(
+        job_ids[1], JobEvaluation(score=55, tier=JobTier.WORTH_A_SHOT, assessment=assessment)
+    )
+    repo.save_evaluation(
+        job_ids[2], JobEvaluation(score=35, tier=JobTier.BORDERLINE, assessment=assessment)
+    )
+
+    top_tiers = repo.query_jobs(
+        tiers=[JobTier.STRONG_FIT.value, JobTier.WORTH_A_SHOT.value],
+        status=JobStatus.NEW.value,
+    )
+    assert [j.id for j in top_tiers] == [job_ids[0], job_ids[1]]
+    assert repo.query_jobs(tiers=[]) == []
+
+    pdf_file = tmp_path / "Resumes" / "CV_Test.pdf"
+    pdf_file.parent.mkdir(parents=True, exist_ok=True)
+    pdf_file.write_bytes(b"%PDF-1.4")
+    repo.save_tailored_resume(
+        job_id=job_ids[0],
+        model_used="qwen3.5:9b",
+        status="generated",
+        base_score=60,
+        tailored_score=80,
+        base_kw_matched=3,
+        tailored_kw_matched=5,
+        total_jd_keywords=6,
+        base_semantic=0.5,
+        tailored_semantic=0.6,
+        page_count=1,
+        docx_path=None,
+        pdf_path=str(pdf_file).upper(),
+        changes=[],
+        inferred_suggestions=[],
+    )
+    monkeypatch.setattr(os.path, "normcase", str.lower)
+    assert repo.mark_expired_resumes([Path(str(pdf_file).lower())]) == 1
+    assert repo.get_latest_tailored_resume(job_ids[0])["status"] == "expired"

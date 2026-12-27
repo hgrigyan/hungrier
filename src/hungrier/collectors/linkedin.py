@@ -20,6 +20,11 @@ logger = logging.getLogger(__name__)
 _NON_REMOTE_PHRASES = re.compile(r"\b(not\s+remote|non[-\s]?remote|remote\s+sensing)\b", re.I)
 
 
+def _is_rate_limit_error(exc: Exception) -> bool:
+    text = str(exc).lower()
+    return "429" in text or "too many requests" in text
+
+
 def _title_indicates_remote(title: str) -> bool:
     if _NON_REMOTE_PHRASES.search(title):
         return False
@@ -112,6 +117,7 @@ class LinkedInCollector:
 
         collected: list[RawJob] = []
         any_succeeded = False
+        consecutive_429 = 0
 
         for index, query in enumerate(self.config.queries):
             if index > 0 and self.config.max_delay_seconds > 0:
@@ -135,8 +141,21 @@ class LinkedInCollector:
                     query.location,
                     exc,
                 )
+                if _is_rate_limit_error(exc):
+                    consecutive_429 += 1
+                    if consecutive_429 >= 2:
+                        logger.warning(
+                            "Aborting remaining LinkedIn queries after %s consecutive 429 errors.",
+                            consecutive_429,
+                        )
+                        break
+                    if index + 1 < len(self.config.queries):
+                        self.sleep_fn(max(5.0, self.config.max_delay_seconds * 2.0))
+                else:
+                    consecutive_429 = 0
                 continue
 
+            consecutive_429 = 0
             any_succeeded = True
             if frame is None or frame.empty:
                 continue

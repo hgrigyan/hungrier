@@ -295,3 +295,53 @@ def test_ollama_judge_calls_structured_chat_and_handles_parse_and_connection_err
     broken_judge = OllamaJudge(_profile(), ScoringSettings(), gateway=broken_gw)
     with pytest.raises(OllamaUnavailableError):
         broken_judge.evaluate(_job())
+
+
+def test_build_judge_messages_places_feedback_at_end_for_kv_prefix_cache() -> None:
+    from hungrier.models import JobStatus
+
+    denied = _job().model_copy(
+        update={"id": 9, "user_status": JobStatus.BAD_MATCH, "feedback_note": "Too Senior"}
+    )
+    without_fb = build_judge_messages(_job(), _profile())[0]["content"]
+    with_fb = build_judge_messages(_job(), _profile(), feedback_examples=[denied])[0]["content"]
+
+    assert with_fb.startswith(without_fb)
+    assert "PAST USER FEEDBACK" in with_fb[len(without_fb) :]
+
+
+def test_ollama_gateway_health_check_timeout_keep_alive_and_unload() -> None:
+    import httpx
+    import respx
+
+    with respx.mock:
+        tags_route = respx.get("http://localhost:11434/api/tags").mock(
+            return_value=httpx.Response(200, json={"models": []})
+        )
+        gen_route = respx.post("http://localhost:11434/api/generate").mock(
+            return_value=httpx.Response(200, json={"done": True})
+        )
+        gw = OllamaGateway(host="http://localhost:11434")
+        assert gw.health_check() is True
+        assert tags_route.call_count == 1
+        gw.unload_model("gemma4:e4b")
+        assert gen_route.call_count == 1
+        assert b'"keep_alive":0' in gen_route.calls[0].request.content.replace(b" ", b"")
+
+        respx.post("http://localhost:11434/api/generate").mock(
+            side_effect=httpx.ConnectError("down")
+        )
+        gw.unload_model("gemma4:e4b")
+
+    seen: list[dict] = []
+
+    class _SpyClient:
+        def chat(self, **kwargs):
+            seen.append(kwargs)
+            return {"message": {"content": "{}"}}
+
+    spy_gw = OllamaGateway(client=_SpyClient())
+    spy_gw.chat_structured(model="m", messages=[], json_schema={})
+    assert "keep_alive" not in seen[-1]
+    spy_gw.chat_structured(model="m", messages=[], json_schema={}, keep_alive="2m")
+    assert seen[-1]["keep_alive"] == "2m"

@@ -283,3 +283,38 @@ def test_linkedin_collector_all_429_does_not_advance_last_ok_timestamp(tmp_path:
     assert jobs == []
     assert any_succeeded is False
     assert repo.get_state("last_linkedin_ok_at") == old_ts
+
+
+def test_linkedin_collector_backs_off_and_aborts_after_two_consecutive_429s(
+    tmp_path: Path,
+) -> None:
+    repo = JobRepository(tmp_path / "li_429_abort.db")
+    repo.init_schema()
+    called_terms: list[str] = []
+    sleeps: list[float] = []
+
+    def always_429(**kwargs):
+        called_terms.append(kwargs["search_term"])
+        raise RuntimeError("HTTP 429 Too Many Requests")
+
+    source_cfg = LinkedInSourceConfig(
+        min_delay_seconds=0.0,
+        max_delay_seconds=0.0,
+        queries=[
+            LinkedInQueryConfig(search_term="q1", location="Budapest", results_wanted=5),
+            LinkedInQueryConfig(search_term="q2", location="Budapest", results_wanted=5),
+            LinkedInQueryConfig(search_term="q3", location="Budapest", results_wanted=5),
+        ],
+    )
+    collector = LinkedInCollector(
+        config=source_cfg,
+        preferences=_prefs(),
+        repo=repo,
+        scrape_fn=always_429,
+        sleep_fn=sleeps.append,
+    )
+    jobs, any_succeeded = collector.collect()
+    assert jobs == []
+    assert any_succeeded is False
+    assert called_terms == ["q1", "q2"]
+    assert sleeps and sleeps[0] >= 5.0
