@@ -149,3 +149,60 @@ def test_base_cv_cache_invalidates_on_sha256_change(tmp_path: Path) -> None:
     text3 = scorer2.get_or_build_base_cv_text(template_path, bank_copy, cache_path)
     assert "Streaming Fraud Engine" in text3
     assert "Anomaly Detection Pipeline" not in text3
+
+
+def test_c_false_positives_and_spark_pyspark_canonicalization() -> None:
+    from hungrier.tailor.ats_score import canonicalize_skill
+
+    repo_config = Path(__file__).resolve().parents[1] / "config"
+    bank = load_resume_bank(repo_config / "resume_bank.example.yaml")
+
+    false_positive_jd = (
+        "Well-funded Series C startup partnering with C-suite and C-level executives. "
+        "Copyright (c) 2026. Pick Option C or build iOS apps in Objective-C."
+    )
+    assert "C" not in extract_jd_keywords(false_positive_jd, bank)
+
+    for valid_text in (
+        "Required skills: Python, C, Java.",
+        "Low-level systems programming in C/C++.",
+        "Languages (C, C++) and Rust.",
+        "Core stack (Python, C).",
+    ):
+        assert "C" in find_mentioned_tech_terms(valid_text, bank), valid_text
+
+    assert canonicalize_skill("Spark (PySpark)", bank) == "PySpark"
+    assert canonicalize_skill("PySpark", bank) == "PySpark"
+    assert "PySpark" in find_mentioned_tech_terms("ETL with Spark (PySpark) clusters.", bank)
+
+
+def test_owned_model_caches_jd_embedding_and_clears_on_release() -> None:
+    repo_config = Path(__file__).resolve().parents[1] / "config"
+    bank = load_resume_bank(repo_config / "resume_bank.example.yaml")
+
+    encode_calls: list[tuple[list[str], bool | None]] = []
+
+    class _OwnedFakeModel:
+        def encode(
+            self,
+            texts: list[str],
+            normalize_embeddings: bool = True,
+            show_progress_bar: bool | None = None,
+        ) -> np.ndarray:
+            encode_calls.append((list(texts), show_progress_bar))
+            return np.array([[1.0, 0.0] for _ in texts], dtype=np.float32)
+
+    scorer = HybridATSScorer(bank=bank, settings=TailorSettings())
+    scorer._model = _OwnedFakeModel()
+
+    job = _sample_job("Python and Docker backend systems.")
+    scorer.score_cv_against_job("CV version 1 with Python", job)
+    scorer.score_cv_against_job("CV version 2 with Python and Docker", job)
+
+    assert len(encode_calls) == 3
+    assert all(flag is False for _, flag in encode_calls)
+    assert len(scorer._jd_vec_cache) == 1
+
+    scorer.release_memory()
+    assert scorer._jd_vec_cache == {}
+    assert scorer._model is None

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import csv
 import os
 import re
 import shutil
@@ -14,6 +15,7 @@ from docxtpl import DocxTemplate, RichText
 from pypdf import PdfReader
 
 from hungrier.models import safe_http_url
+from hungrier.runtime.scheduler import _ps_single_quote
 
 _JINJA_TAG_RE = re.compile(r"\{\{.*?\}\}|\{%.*?%\}")
 _EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
@@ -130,8 +132,38 @@ def render_docx(
     return output_docx
 
 
-def _ps_single_quote(value: str) -> str:
-    return "'" + value.replace("'", "''") + "'"
+def _list_winword_pids() -> set[int] | None:
+    try:
+        result = subprocess.run(
+            ["tasklist", "/FI", "IMAGENAME eq WINWORD.EXE", "/FO", "CSV", "/NH"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+    except Exception:
+        return None
+    if result.returncode != 0:
+        return None
+    pids: set[int] = set()
+    for row in csv.reader(result.stdout.splitlines()):
+        if len(row) >= 2 and row[0].strip().lower() == "winword.exe" and row[1].strip().isdigit():
+            pids.add(int(row[1].strip()))
+    return pids
+
+
+def _terminate_pids(pids: set[int]) -> None:
+    for pid in pids:
+        try:
+            subprocess.run(
+                ["taskkill", "/PID", str(pid), "/F"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+        except Exception:
+            continue
 
 
 def _convert_via_word_com(docx_path: Path, pdf_path: Path, timeout_seconds: int) -> None:
@@ -148,10 +180,19 @@ def _convert_via_word_com(docx_path: Path, pdf_path: Path, timeout_seconds: int)
         f"  $doc = $word.Documents.Open({_ps_single_quote(src)}, $false, $true)\n"
         f"  $doc.SaveAs2({_ps_single_quote(dst)}, 17)\n"
         "} finally {\n"
-        "  if ($doc -ne $null) { try { $doc.Close($false) | Out-Null } catch {} }\n"
-        "  if ($word -ne $null) { try { $word.Quit() | Out-Null } catch {} }\n"
+        "  if ($doc -ne $null) {\n"
+        "    try { $doc.Close($false) | Out-Null } catch {}\n"
+        "    try { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($doc) } "
+        "catch {}\n"
+        "  }\n"
+        "  if ($word -ne $null) {\n"
+        "    try { $word.Quit() | Out-Null } catch {}\n"
+        "    try { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($word) } "
+        "catch {}\n"
+        "  }\n"
         "}\n"
     )
+    before_pids = _list_winword_pids()
     try:
         result = subprocess.run(
             ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
@@ -161,6 +202,11 @@ def _convert_via_word_com(docx_path: Path, pdf_path: Path, timeout_seconds: int)
             check=False,
         )
     except subprocess.TimeoutExpired as exc:
+        after_pids = _list_winword_pids()
+        if before_pids is not None and after_pids is not None:
+            new_pids = after_pids - before_pids
+            if new_pids:
+                _terminate_pids(new_pids)
         raise PDFConversionError(f"Word COM PDF export timed out after {timeout_seconds}s") from exc
 
     if result.returncode != 0 or not pdf_path.exists():
@@ -255,6 +301,8 @@ def cleanup_expired_resumes(
             except OSError:
                 continue
         for dirname in dirs:
+            if dirname.startswith("."):
+                continue
             dir_path = root_path / dirname
             try:
                 if not any(dir_path.iterdir()):

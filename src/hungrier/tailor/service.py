@@ -9,7 +9,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from hungrier.config import AppConfig
-from hungrier.runtime.ollama import OllamaUnavailableError
+from hungrier.runtime.ollama import OllamaParseError, OllamaUnavailableError
 from hungrier.storage.db import JobRepository
 from hungrier.tailor.ats_score import ATSAlignmentScore, HybridATSScorer, _file_sha256
 from hungrier.tailor.bank import ResumeBank, load_resume_bank
@@ -162,16 +162,14 @@ class ResumeTailorService:
         stem = f"CV_{name_slug}_{company_slug}_{role_slug}"
         return folder / f"{stem}.docx", folder / f"{stem}.pdf"
 
-    def _render_and_score(
+    def _render_pdf(
         self,
         plan: TailorPlan,
         bank: ResumeBank,
         template_path: Path,
         docx_path: Path,
         pdf_path: Path,
-        scorer: HybridATSScorer,
-        job,
-    ) -> tuple[ATSAlignmentScore, int]:
+    ) -> tuple[str, int]:
         projects_by_id = bank.project_map()
         selected_pairs = [
             (projects_by_id[item.project_id], item.bullets) for item in plan.selected_projects
@@ -186,8 +184,75 @@ class ResumeTailorService:
         tailored_text = extract_docx_text(docx_path)
         self._pdf_converter(docx_path, pdf_path, 30)
         pages = self._page_counter(pdf_path)
-        ats_after = scorer.score_cv_against_job(tailored_text, job)
-        return ats_after, pages
+        return tailored_text, pages
+
+    def _record_and_build_result(
+        self,
+        *,
+        job,
+        model_used: str,
+        status: Literal[
+            "generated",
+            "skipped_already_strong",
+            "skipped_no_improvement",
+            "failed_page_overflow",
+        ],
+        ats_before: ATSAlignmentScore,
+        ats_after: ATSAlignmentScore,
+        page_count: int,
+        docx_path: Path | None = None,
+        pdf_path: Path | None = None,
+        changes: list[str] | None = None,
+        inferred_suggestions: list[InferredSkillSuggestion] | None = None,
+        dropped_skills: list[str] | None = None,
+        attempts: int = 1,
+        prose_violations: list[str] | None = None,
+        fallback_used: bool = False,
+        note: str = "",
+    ) -> TailorResult:
+        change_list = list(changes or [])
+        inferred_list = list(inferred_suggestions or [])
+        self.repo.save_tailored_resume(
+            job_id=job.id,
+            model_used=model_used,
+            status=status,
+            base_score=ats_before.score,
+            tailored_score=ats_after.score,
+            base_kw_matched=len(ats_before.matched_in_cv),
+            tailored_kw_matched=len(ats_after.matched_in_cv),
+            total_jd_keywords=ats_before.total_jd_keywords,
+            base_semantic=ats_before.semantic_raw,
+            tailored_semantic=ats_after.semantic_raw,
+            page_count=page_count,
+            docx_path=str(docx_path) if docx_path is not None else None,
+            pdf_path=str(pdf_path) if pdf_path is not None else None,
+            changes=change_list,
+            inferred_suggestions=[s.model_dump() for s in inferred_list],
+        )
+        return TailorResult(
+            job_id=job.id,
+            job_title=job.title,
+            company=job.company,
+            model_used=model_used,
+            status=status,
+            base_score=ats_before.score,
+            tailored_score=ats_after.score,
+            base_kw_matched=len(ats_before.matched_in_cv),
+            tailored_kw_matched=len(ats_after.matched_in_cv),
+            total_jd_keywords=ats_before.total_jd_keywords,
+            base_semantic=ats_before.semantic_raw,
+            tailored_semantic=ats_after.semantic_raw,
+            page_count=page_count,
+            docx_path=docx_path,
+            pdf_path=pdf_path,
+            changes=change_list,
+            inferred_suggestions=inferred_list,
+            dropped_skills=list(dropped_skills or []),
+            attempts=attempts,
+            prose_violations=list(prose_violations or []),
+            fallback_used=fallback_used,
+            note=note,
+        )
 
     def tailor_for_job(
         self,
@@ -258,36 +323,12 @@ class ResumeTailorService:
             and ats_before.score >= self.config.settings.tailor.skip_threshold
             and not ats_before.missing_but_in_bank
         ):
-            self.repo.save_tailored_resume(
-                job_id=job.id,
+            return self._record_and_build_result(
+                job=job,
                 model_used=model_used,
                 status="skipped_already_strong",
-                base_score=ats_before.score,
-                tailored_score=ats_before.score,
-                base_kw_matched=len(ats_before.matched_in_cv),
-                tailored_kw_matched=len(ats_before.matched_in_cv),
-                total_jd_keywords=ats_before.total_jd_keywords,
-                base_semantic=ats_before.semantic_raw,
-                tailored_semantic=ats_before.semantic_raw,
-                page_count=1,
-                docx_path=None,
-                pdf_path=None,
-                changes=[],
-                inferred_suggestions=[],
-            )
-            return TailorResult(
-                job_id=job.id,
-                job_title=job.title,
-                company=job.company,
-                model_used=model_used,
-                status="skipped_already_strong",
-                base_score=ats_before.score,
-                tailored_score=ats_before.score,
-                base_kw_matched=len(ats_before.matched_in_cv),
-                tailored_kw_matched=len(ats_before.matched_in_cv),
-                total_jd_keywords=ats_before.total_jd_keywords,
-                base_semantic=ats_before.semantic_raw,
-                tailored_semantic=ats_before.semantic_raw,
+                ats_before=ats_before,
+                ats_after=ats_before,
                 page_count=1,
                 attempts=0,
                 note="Base CV is already a strong match with zero missing bank skills.",
@@ -299,6 +340,7 @@ class ResumeTailorService:
         retry_feedback = ""
         final_plan: TailorPlan | None = None
         ats_after = ats_before
+        tailored_text = ""
         pages = 0
         dropped_skills: list[str] = []
         attempts_used = 0
@@ -311,24 +353,39 @@ class ResumeTailorService:
                 _emit(f"[2/4] Generating tailored plan with {model_used}...")
             else:
                 _emit(f"[2/4] Refining plan with {model_used} (retry)...")
-            raw_plan = (
-                tailor.generate_plan(
-                    job=job,
-                    bank=bank,
-                    ats_before=ats_before,
-                    locked_text=locked_text,
-                    retry_feedback=retry_feedback,
-                    model_override=model_override,
+            try:
+                raw_plan = (
+                    tailor.generate_plan(
+                        job=job,
+                        bank=bank,
+                        ats_before=ats_before,
+                        locked_text=locked_text,
+                        retry_feedback=retry_feedback,
+                        model_override=model_override,
+                    )
+                    if model_override
+                    else tailor.generate_plan(
+                        job=job,
+                        bank=bank,
+                        ats_before=ats_before,
+                        locked_text=locked_text,
+                        retry_feedback=retry_feedback,
+                    )
                 )
-                if model_override
-                else tailor.generate_plan(
-                    job=job,
-                    bank=bank,
-                    ats_before=ats_before,
-                    locked_text=locked_text,
-                    retry_feedback=retry_feedback,
-                )
-            )
+            except OllamaParseError as exc:
+                if attempt == 0:
+                    logger.warning(
+                        "TailorPlan JSON parse failed on attempt 1 for job %s: %s",
+                        job.id,
+                        exc,
+                    )
+                    retry_feedback = (
+                        "Previous output was invalid or truncated JSON. Return ONLY valid, "
+                        "concise JSON strictly matching the required schema."
+                    )
+                    continue
+                raise
+
             clean_plan, report = validate_and_sanitize_plan(
                 raw_plan,
                 bank,
@@ -339,16 +396,15 @@ class ResumeTailorService:
             prose_violations = list(report.prose_violations)
             fallback_used = report.fallback_used
             _emit("[3/4] Rendering .docx and exporting 1-page PDF...")
-            ats_after, pages = self._render_and_score(
+            tailored_text, pages = self._render_pdf(
                 clean_plan,
                 bank,
                 template_path,
                 docx_path,
                 pdf_path,
-                scorer,
-                job,
             )
             _emit("[4/4] Verifying 1-page fit and final ATS match...")
+            ats_after = scorer.score_cv_against_job(tailored_text, job)
             final_plan = clean_plan
 
             if attempt == 0:
@@ -365,6 +421,12 @@ class ResumeTailorService:
                         "Missed verified bank skills requested by JD: "
                         + ", ".join(ats_after.missing_but_in_bank[:6])
                     )
+                if not force and ats_after.score < ats_before.score:
+                    reasons.append(
+                        f"Tailored ATS score ({ats_after.score}%) regressed below base CV "
+                        f"({ats_before.score}%); align summary and bullets more closely with "
+                        "JD terminology."
+                    )
                 if reasons:
                     retry_feedback = "\n".join(reasons)
                     continue
@@ -372,56 +434,37 @@ class ResumeTailorService:
 
         assert final_plan is not None
         trim_attempts = 0
+        trimmed = False
         while pages > 1 and trim_attempts < 4:
             next_plan = _trim_plan_for_one_page(final_plan, bank)
             if next_plan == final_plan:
                 break
             final_plan = next_plan
-            ats_after, pages = self._render_and_score(
+            tailored_text, pages = self._render_pdf(
                 final_plan,
                 bank,
                 template_path,
                 docx_path,
                 pdf_path,
-                scorer,
-                job,
             )
+            trimmed = True
             trim_attempts += 1
+        if trimmed:
+            ats_after = scorer.score_cv_against_job(tailored_text, job)
 
         if pages > 1:
             docx_path.unlink(missing_ok=True)
             pdf_path.unlink(missing_ok=True)
-            self.repo.save_tailored_resume(
-                job_id=job.id,
+            return self._record_and_build_result(
+                job=job,
                 model_used=model_used,
                 status="failed_page_overflow",
-                base_score=ats_before.score,
-                tailored_score=ats_after.score,
-                base_kw_matched=len(ats_before.matched_in_cv),
-                tailored_kw_matched=len(ats_after.matched_in_cv),
-                total_jd_keywords=ats_before.total_jd_keywords,
-                base_semantic=ats_before.semantic_raw,
-                tailored_semantic=ats_after.semantic_raw,
+                ats_before=ats_before,
+                ats_after=ats_after,
                 page_count=pages,
-                docx_path=None,
-                pdf_path=None,
                 changes=final_plan.changes_summary,
-                inferred_suggestions=[s.model_dump() for s in final_plan.suggested_inferred_skills],
-            )
-            return TailorResult(
-                job_id=job.id,
-                job_title=job.title,
-                company=job.company,
-                model_used=model_used,
-                status="failed_page_overflow",
-                base_score=ats_before.score,
-                tailored_score=ats_after.score,
-                base_kw_matched=len(ats_before.matched_in_cv),
-                tailored_kw_matched=len(ats_after.matched_in_cv),
-                total_jd_keywords=ats_before.total_jd_keywords,
-                base_semantic=ats_before.semantic_raw,
-                tailored_semantic=ats_after.semantic_raw,
-                page_count=pages,
+                inferred_suggestions=final_plan.suggested_inferred_skills,
+                dropped_skills=dropped_skills,
                 attempts=attempts_used,
                 prose_violations=prose_violations,
                 fallback_used=fallback_used,
@@ -431,37 +474,14 @@ class ResumeTailorService:
         if not force and ats_after.score < ats_before.score:
             docx_path.unlink(missing_ok=True)
             pdf_path.unlink(missing_ok=True)
-            self.repo.save_tailored_resume(
-                job_id=job.id,
+            return self._record_and_build_result(
+                job=job,
                 model_used=model_used,
                 status="skipped_no_improvement",
-                base_score=ats_before.score,
-                tailored_score=ats_after.score,
-                base_kw_matched=len(ats_before.matched_in_cv),
-                tailored_kw_matched=len(ats_after.matched_in_cv),
-                total_jd_keywords=ats_before.total_jd_keywords,
-                base_semantic=ats_before.semantic_raw,
-                tailored_semantic=ats_after.semantic_raw,
+                ats_before=ats_before,
+                ats_after=ats_after,
                 page_count=pages,
-                docx_path=None,
-                pdf_path=None,
                 changes=final_plan.changes_summary,
-                inferred_suggestions=[s.model_dump() for s in final_plan.suggested_inferred_skills],
-            )
-            return TailorResult(
-                job_id=job.id,
-                job_title=job.title,
-                company=job.company,
-                model_used=model_used,
-                status="skipped_no_improvement",
-                base_score=ats_before.score,
-                tailored_score=ats_after.score,
-                base_kw_matched=len(ats_before.matched_in_cv),
-                tailored_kw_matched=len(ats_after.matched_in_cv),
-                total_jd_keywords=ats_before.total_jd_keywords,
-                base_semantic=ats_before.semantic_raw,
-                tailored_semantic=ats_after.semantic_raw,
-                page_count=pages,
                 inferred_suggestions=final_plan.suggested_inferred_skills,
                 dropped_skills=dropped_skills,
                 attempts=attempts_used,
@@ -470,36 +490,12 @@ class ResumeTailorService:
                 note="Base CV scored higher than tailored draft; kept base CV.",
             )
 
-        self.repo.save_tailored_resume(
-            job_id=job.id,
+        return self._record_and_build_result(
+            job=job,
             model_used=model_used,
             status="generated",
-            base_score=ats_before.score,
-            tailored_score=ats_after.score,
-            base_kw_matched=len(ats_before.matched_in_cv),
-            tailored_kw_matched=len(ats_after.matched_in_cv),
-            total_jd_keywords=ats_before.total_jd_keywords,
-            base_semantic=ats_before.semantic_raw,
-            tailored_semantic=ats_after.semantic_raw,
-            page_count=pages,
-            docx_path=str(docx_path),
-            pdf_path=str(pdf_path),
-            changes=final_plan.changes_summary,
-            inferred_suggestions=[s.model_dump() for s in final_plan.suggested_inferred_skills],
-        )
-        return TailorResult(
-            job_id=job.id,
-            job_title=job.title,
-            company=job.company,
-            model_used=model_used,
-            status="generated",
-            base_score=ats_before.score,
-            tailored_score=ats_after.score,
-            base_kw_matched=len(ats_before.matched_in_cv),
-            tailored_kw_matched=len(ats_after.matched_in_cv),
-            total_jd_keywords=ats_before.total_jd_keywords,
-            base_semantic=ats_before.semantic_raw,
-            tailored_semantic=ats_after.semantic_raw,
+            ats_before=ats_before,
+            ats_after=ats_after,
             page_count=pages,
             docx_path=docx_path,
             pdf_path=pdf_path,

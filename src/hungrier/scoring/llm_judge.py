@@ -146,7 +146,7 @@ def build_judge_messages(
 
     feedback_text = format_feedback_block(feedback_examples or [])
     feedback_section = (
-        f"\nPAST USER FEEDBACK (match these preferences strictly):\n{feedback_text}\n"
+        f"\n\nPAST USER FEEDBACK (match these preferences strictly):\n{feedback_text}"
         if feedback_text
         else ""
     )
@@ -167,8 +167,7 @@ def build_judge_messages(
         f"- Accepted On-site/Hybrid Cities: {onsite_cities}\n"
         f"- Accepted Remote Countries: {remote_countries}\n"
         f"- Notes: {profile.preferences.notes}\n\n"
-        f"HARD DEALBREAKERS:\n{dealbreakers}\n"
-        f"{feedback_section}\n"
+        f"HARD DEALBREAKERS:\n{dealbreakers}\n\n"
         "STRICT EVALUATION RULES:\n"
         "1. why_it_fits (max 2 short bullets, <= 10 words each): cite ONLY skills or experience "
         "explicitly present in BOTH the job posting AND Candidate Profile. Write crisp fragments "
@@ -224,6 +223,7 @@ def build_judge_messages(
         "friction; 4=eligible city/country with minor schedule/travel caveat; 3=eligible with "
         "optional local language or non-accepted JD language; 2=notable friction; 1=ambiguous "
         "broad remote; 0=ineligible/blocked."
+        f"{feedback_section}"
     )
 
     truncated_jd = job.description.strip()[:max_jd_chars]

@@ -102,3 +102,19 @@ def test_select_relevant_feedback_caps_count_and_prioritizes_similar_jobs() -> N
     assert "DENIED (Not Coding)" in block
     assert "Norsk Hydro" in block
     assert "APPLIED:" in block
+
+
+def test_feedback_selector_matches_wrapper_and_excludes_target_id() -> None:
+    from hungrier.scoring.feedback import FeedbackSelector
+
+    pool = [
+        _job(1, "IT Intern", "Hydro", "IT helpdesk support", JobStatus.BAD_MATCH, "Not Coding"),
+        _job(2, "ML Intern", "Wise", "Python PyTorch Kafka", JobStatus.APPLIED),
+        _job(3, "Data Intern", "SEON", "SQL Spark pipelines", JobStatus.APPLIED),
+    ]
+    selector = FeedbackSelector(pool)
+    target = pool[1]
+    assert [j.id for j in selector.select(target)] == [
+        j.id for j in select_relevant_feedback(target, pool)
+    ]
+    assert all(j.id != target.id for j in selector.select(target))

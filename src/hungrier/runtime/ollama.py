@@ -28,17 +28,31 @@ class OllamaGateway:
     ) -> None:
         self.host = host.rstrip("/")
         self.timeout_seconds = timeout_seconds
+        self._owns_client = client is None
         self._client = client or OllamaClient(host=self.host, timeout=timeout_seconds)
 
     def health_check(self) -> bool:
         try:
-            if hasattr(self._client, "list"):
+            if not self._owns_client and hasattr(self._client, "list"):
                 self._client.list()
                 return True
             response = httpx.get(f"{self.host}/api/tags", timeout=3.0)
             return response.status_code == 200
         except Exception:
             return False
+
+    def unload_model(self, model: str) -> None:
+        try:
+            if self._owns_client:
+                httpx.post(
+                    f"{self.host}/api/generate",
+                    json={"model": model, "keep_alive": 0},
+                    timeout=10.0,
+                )
+            elif hasattr(self._client, "generate"):
+                self._client.generate(model=model, keep_alive=0)
+        except Exception:
+            pass
 
     def chat_structured(
         self,
@@ -49,7 +63,11 @@ class OllamaGateway:
         temperature: float = 0.1,
         num_ctx: int = 4096,
         num_predict: int = 600,
+        keep_alive: str | int | None = None,
     ) -> str:
+        extra: dict[str, Any] = {}
+        if keep_alive is not None:
+            extra["keep_alive"] = keep_alive
         try:
             response = self._client.chat(
                 model=model,
@@ -61,6 +79,7 @@ class OllamaGateway:
                     "num_ctx": num_ctx,
                     "num_predict": num_predict,
                 },
+                **extra,
             )
             return (
                 response.message.content

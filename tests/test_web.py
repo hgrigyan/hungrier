@@ -68,6 +68,15 @@ def test_dashboard_lists_jobs_and_updates_status(tmp_path: Path) -> None:
     assert "&quot;" in page.text
     assert "safeUrl(" in page.text
     assert "Set Token" not in page.text
+    assert "data-job-id=" in page.text
+    assert 'classList.toggle("selected"' in page.text
+    assert "body.detail" in page.text
+    assert "last_scan_error" in page.text
+    assert "Tailoring CV (30-90s)..." in page.text
+    select_job_block = page.text.split("async function selectJob(id)")[1].split(
+        "async function tailorJob"
+    )[0]
+    assert "loadJobs()" not in select_job_block
 
     listed = client.get("/api/jobs", params={"tier": "strong_fit"})
     assert listed.status_code == 200

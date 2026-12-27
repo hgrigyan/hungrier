@@ -118,3 +118,48 @@ def test_sanitize_filename_part_blocks_traversal() -> None:
     assert sanitize_filename_part("../../Evil Corp / ML*") == "Evil_Corp_ML"
     assert sanitize_filename_part("   ") == "item"
     assert len(sanitize_filename_part("A" * 60, limit=24)) == 24
+
+
+def test_cleanup_preserves_empty_dot_directories(tmp_path: Path) -> None:
+    dot_dir = tmp_path / ".base_cv"
+    dot_dir.mkdir()
+    cleanup_expired_resumes(tmp_path, retention_days=0)
+    assert dot_dir.exists()
+
+
+def test_word_com_releases_rcws_and_kills_only_new_winword_on_timeout(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import subprocess
+
+    import pytest
+
+    from hungrier.tailor import renderer
+
+    captured_scripts: list[str] = []
+    terminated: list[set[int]] = []
+    snapshots = iter([{101}, {101, 202}])
+
+    monkeypatch.setattr(renderer, "_list_winword_pids", lambda: next(snapshots))
+    monkeypatch.setattr(renderer, "_terminate_pids", lambda pids: terminated.append(set(pids)))
+
+    def _timeout_run(cmd, **kwargs):
+        captured_scripts.append(cmd[-1])
+        raise subprocess.TimeoutExpired(cmd=cmd, timeout=5)
+
+    monkeypatch.setattr(renderer.subprocess, "run", _timeout_run)
+
+    with pytest.raises(renderer.PDFConversionError, match="timed out"):
+        renderer._convert_via_word_com(tmp_path / "in.docx", tmp_path / "out.pdf", 5)
+
+    assert len(captured_scripts) == 1
+    assert "ReleaseComObject($doc)" in captured_scripts[0]
+    assert "ReleaseComObject($word)" in captured_scripts[0]
+    assert terminated == [{202}]
+
+    terminated.clear()
+    failed_before = iter([None, {101, 202}])
+    monkeypatch.setattr(renderer, "_list_winword_pids", lambda: next(failed_before))
+    with pytest.raises(renderer.PDFConversionError, match="timed out"):
+        renderer._convert_via_word_com(tmp_path / "in.docx", tmp_path / "out.pdf", 5)
+    assert terminated == []

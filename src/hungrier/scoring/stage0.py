@@ -2,9 +2,7 @@ from __future__ import annotations
 
 from hungrier.collectors.base import find_matching_keyword
 from hungrier.config import PreferencesConfig
-from hungrier.models import JobRecord, Stage0Result
-
-MIN_DESCRIPTION_CHARS = 40
+from hungrier.models import MIN_DESCRIPTION_CHARS, JobRecord, Stage0Result
 
 
 def evaluate_stage0(job: JobRecord, preferences: PreferencesConfig) -> Stage0Result:
