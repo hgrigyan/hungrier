@@ -18,6 +18,7 @@ This document was compiled by reviewing the full development conversation and gi
 | Auto-delete local tailored CV files after 2 days so disk space does not grow indefinitely | Added `retention_days: 2` cleanup on `hungrier run` and new tailor calls while preserving SQLite score history and delivered PDFs in Telegram chat |
 | Show a live progress message after hitting `/tailor` with expected wait time, then delete it once the tailored PDF arrives | Added `[1/4]` through `[4/4]` live in-place status edits in `notify/bot.py` + automatic `deleteMessage` cleanup on finish |
 | Add `/original` to the bot so the default un-tailored CV PDF can be grabbed on a phone anytime | Added `/original` backed by a SHA-256 cached default PDF under `data/resumes/.base_cv/` (exempt from 2-day tailored-CV cleanup) |
+| Add `/off` and `/on` Telegram commands to pause hourly scans/GPU ranking during gaming or local model training, automatically resuming on reboot so forgetting `/on` never leaves it stuck off | Added `/off` (persists current OS boot ID in `app_state` and unloads Ollama models from VRAM) and `/on`; `is_scanner_paused()` auto-clears whenever the OS boot ID changes (`BootId` registry counter on Windows, `/proc/sys/kernel/random/boot_id` on Linux) |
 | Build a modular codebase where future stages can be added without refactoring the core | Split subsystems cleanly into `collectors`, `scoring`, `tailor`, `storage`, `notify`, `runtime`, and `web` sharing typed Pydantic models |
 
 ## Found by testing it live

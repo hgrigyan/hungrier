@@ -593,6 +593,21 @@ class JobRepository:
                 (key, value, _utc_now_iso()),
             )
 
+    def pause_for_current_boot(self, boot_id: str) -> None:
+        self.set_state("paused_boot_id", boot_id.strip())
+
+    def resume_scanner(self) -> None:
+        self.set_state("paused_boot_id", "")
+
+    def is_scanner_paused(self, current_boot_id: str) -> bool:
+        stored = (self.get_state("paused_boot_id") or "").strip()
+        if not stored:
+            return False
+        if stored == current_boot_id.strip():
+            return True
+        self.set_state("paused_boot_id", "")
+        return False
+
     def count_pending_scoring(self, max_parse_failures: int = 2) -> int:
         with self._connect() as conn:
             row = conn.execute(

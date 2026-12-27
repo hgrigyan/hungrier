@@ -145,5 +145,6 @@ class RunSummary(BaseModel):
     rejected: int = 0
     deferred_on_battery: bool = False
     ollama_unavailable: bool = False
+    paused: bool = False
     instant_sent: int = 0
     digest_sent: bool = False

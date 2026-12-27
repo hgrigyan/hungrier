@@ -201,3 +201,36 @@ def test_process_lock_and_run_cycle_skip_drain_when_bot_running(
         "model_override": "gemma4:e4b",
         "on_progress": cb,
     }
+
+
+def test_run_cycle_skips_when_paused_and_auto_resumes_on_new_boot(
+    tmp_path: Path, monkeypatch
+) -> None:
+    cfg = _isolated_config(tmp_path)
+    repo = JobRepository(cfg.resolved_db_path())
+    repo.init_schema()
+
+    collect_calls = 0
+
+    def _spy_collect(**kwargs):
+        nonlocal collect_calls
+        collect_calls += 1
+        return (2, 1)
+
+    monkeypatch.setattr("hungrier.cli.collect_jobs", _spy_collect)
+    monkeypatch.setattr(
+        "hungrier.cli.ScoringPipeline",
+        lambda **kwargs: SimpleNamespace(run=lambda **kw: RunSummary(stage2_scored=1)),
+    )
+    monkeypatch.setattr("hungrier.cli.get_boot_id", lambda: "boot-A")
+
+    repo.pause_for_current_boot("boot-A")
+    paused_summary = run_cycle(cfg, repo, dry_run=True)
+    assert paused_summary.paused is True
+    assert collect_calls == 0
+
+    monkeypatch.setattr("hungrier.cli.get_boot_id", lambda: "boot-B")
+    resumed_summary = run_cycle(cfg, repo, dry_run=True)
+    assert resumed_summary.paused is False
+    assert collect_calls == 1
+    assert repo.get_state("paused_boot_id") == ""
