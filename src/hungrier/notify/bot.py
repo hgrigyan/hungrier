@@ -23,7 +23,7 @@ from hungrier.notify.telegram import (
     format_job_card,
 )
 from hungrier.runtime.ollama import OllamaGateway, OllamaUnavailableError
-from hungrier.runtime.power import is_on_ac_power
+from hungrier.runtime.power import get_boot_id, is_on_ac_power
 from hungrier.storage.db import JobRepository
 
 logger = logging.getLogger(__name__)
@@ -38,6 +38,8 @@ BOT_COMMANDS: list[dict[str, str]] = [
     {"command": "original", "description": "Send your default 1-page CV PDF"},
     {"command": "scan", "description": "Run a job scrape and score cycle now"},
     {"command": "digest", "description": "Send the evening digest and offline report"},
+    {"command": "off", "description": "Pause hourly scans and GPU ranking until /on or reboot"},
+    {"command": "on", "description": "Resume hourly scans and GPU ranking"},
 ]
 
 
@@ -179,6 +181,7 @@ class TelegramBotHandler:
         async_tailor: bool = False,
         ollama_gateway: OllamaGateway | None = None,
         power_fn: Callable[[], bool] = is_on_ac_power,
+        boot_id_fn: Callable[[], str] = get_boot_id,
     ) -> None:
         self.config = config
         self.repo = repo
@@ -195,6 +198,7 @@ class TelegramBotHandler:
             timeout_seconds=config.settings.scoring.ollama_timeout_seconds,
         )
         self._power_fn = power_fn
+        self._boot_id_fn = boot_id_fn
 
     def _is_authorized(self, chat_id: object) -> bool:
         expected = self.config.secrets.telegram_chat_id.strip()
@@ -368,6 +372,10 @@ class TelegramBotHandler:
             self._cmd_scan()
         elif command == "/digest":
             self._cmd_digest()
+        elif command == "/off":
+            self._cmd_off()
+        elif command == "/on":
+            self._cmd_on()
         else:
             self.notifier.send_text("Unknown command. Send /help to list commands.")
 
@@ -395,6 +403,11 @@ class TelegramBotHandler:
         denied = counts.get(JobStatus.BAD_MATCH.value, 0)
         power = "AC" if self._power_fn() else "Battery"
         ollama_state = "Online" if self._ollama.health_check() else "Offline"
+        scanner_state = (
+            "Paused (until /on or reboot)"
+            if self.repo.is_scanner_paused(self._boot_id_fn())
+            else "Active"
+        )
         last_li = html.escape(self.repo.get_state("last_linkedin_ok_at") or "never")
         last_digest = html.escape(self.repo.get_state("last_digest_date") or "never")
 
@@ -405,6 +418,7 @@ class TelegramBotHandler:
         text = "\n".join(
             [
                 "<b>hungrier Status</b>",
+                f"Scanner: {scanner_state}",
                 f"Jobs: {total} total ({pending} pending score)",
                 f"Tracker: {applied} applied · {saved} saved · {denied} denied",
                 f"Laptop: {power} · Ollama: {ollama_state}",
@@ -625,6 +639,9 @@ class TelegramBotHandler:
         self.notifier.send_pdf(pdf_path, caption="📄 <b>Default CV</b>")
 
     def _cmd_scan(self) -> None:
+        if self.repo.is_scanner_paused(self._boot_id_fn()):
+            self.notifier.send_text("Scanner is paused (/off). Send /on to resume first.")
+            return
         scan_fn = self._scan_fn
         if scan_fn is None:
             self.notifier.send_text("Manual scan is not enabled in this mode.")
@@ -665,6 +682,23 @@ class TelegramBotHandler:
         except Exception as exc:
             logger.warning("Manual /digest failed: %s", exc)
             self.notifier.send_text(f"Digest failed: {html.escape(_truncate(str(exc), 200))}")
+
+    def _cmd_off(self) -> None:
+        self.repo.pause_for_current_boot(self._boot_id_fn())
+        for model in _available_tailor_models(self.config):
+            self._ollama.unload_model(model)
+        self.notifier.send_text(
+            "⏸ <b>Scanner paused</b>\n"
+            "Hourly scans and GPU job ranking are off until you send /on "
+            "(auto-resumes on your next reboot). Unloaded Ollama models from VRAM."
+        )
+
+    def _cmd_on(self) -> None:
+        self.repo.resume_scanner()
+        self.notifier.send_text(
+            "▶️ <b>Scanner resumed</b>\n"
+            "Hourly scans and GPU job ranking are back on. Send /scan to run a cycle now."
+        )
 
     def _current_offset(self) -> int | None:
         raw = self.repo.get_state("telegram_update_offset")

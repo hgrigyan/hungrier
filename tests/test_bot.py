@@ -747,3 +747,64 @@ def test_bot_async_scan_guards_against_concurrent_runs(tmp_path: Path) -> None:
             break
         threading.Event().wait(0.05)
     assert any("Scan complete" in text for text, _ in notifier.sent_texts)
+
+
+def test_bot_off_on_unloads_vram_blocks_scan_and_auto_resumes_after_reboot(tmp_path: Path) -> None:
+    cfg, repo, _ = _setup(tmp_path)
+    notifier = _FakeNotifier()
+    current_boot = ["win-boot-359"]
+    unloaded: list[str] = []
+    scan_calls = 0
+
+    class _SpyOllama:
+        def health_check(self) -> bool:
+            return True
+
+        def unload_model(self, model: str) -> None:
+            unloaded.append(model)
+
+    def _spy_scan() -> RunSummary:
+        nonlocal scan_calls
+        scan_calls += 1
+        return RunSummary(collected_new=1, stage2_scored=1, strong_fits=1)
+
+    handler = TelegramBotHandler(
+        cfg,
+        repo,
+        notifier,
+        scan_fn=_spy_scan,
+        ollama_gateway=_SpyOllama(),
+        boot_id_fn=lambda: current_boot[0],
+    )
+
+    handler.handle_update({"update_id": 900, "message": {"chat": {"id": 999999}, "text": "/off"}})
+    assert repo.is_scanner_paused("win-boot-359") is False
+
+    handler.handle_update({"update_id": 901, "message": {"chat": {"id": 12345}, "text": "/off"}})
+    assert repo.is_scanner_paused("win-boot-359") is True
+    assert "gemma4:e4b" in unloaded
+    assert "qwen3.5:9b" in unloaded
+    assert "Scanner paused" in notifier.sent_texts[-1][0]
+
+    handler.handle_update({"update_id": 902, "message": {"chat": {"id": 12345}, "text": "/status"}})
+    assert "Scanner: Paused" in notifier.sent_texts[-1][0]
+
+    handler.handle_update({"update_id": 903, "message": {"chat": {"id": 12345}, "text": "/scan"}})
+    assert scan_calls == 0
+    assert "Scanner is paused" in notifier.sent_texts[-1][0]
+
+    current_boot[0] = "win-boot-360"
+    handler.handle_update({"update_id": 904, "message": {"chat": {"id": 12345}, "text": "/status"}})
+    assert "Scanner: Active" in notifier.sent_texts[-1][0]
+    assert repo.get_state("paused_boot_id") == ""
+
+    handler.handle_update({"update_id": 905, "message": {"chat": {"id": 12345}, "text": "/scan"}})
+    assert scan_calls == 1
+
+    handler.handle_update({"update_id": 906, "message": {"chat": {"id": 12345}, "text": "/off"}})
+    assert repo.is_scanner_paused("win-boot-360") is True
+    handler.handle_update({"update_id": 907, "message": {"chat": {"id": 12345}, "text": "/on"}})
+    assert repo.is_scanner_paused("win-boot-360") is False
+    assert "Scanner resumed" in notifier.sent_texts[-1][0]
+    assert any(cmd["command"] == "off" for cmd in BOT_COMMANDS)
+    assert any(cmd["command"] == "on" for cmd in BOT_COMMANDS)

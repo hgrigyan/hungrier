@@ -21,7 +21,7 @@ from hungrier.models import JobRecord, JobTier, RawJob, RunSummary
 from hungrier.notify.bot import TelegramBotHandler
 from hungrier.notify.report import render_mobile_report
 from hungrier.notify.telegram import TelegramDeliveryError, TelegramNotifier
-from hungrier.runtime.power import is_on_ac_power
+from hungrier.runtime.power import get_boot_id, is_on_ac_power
 from hungrier.runtime.process_lock import ProcessLock, is_lock_held
 from hungrier.runtime.scheduler import (
     DEFAULT_BOT_TASK_NAME,
@@ -191,6 +191,12 @@ def run_cycle(
             except TelegramDeliveryError as exc:
                 logging.getLogger(__name__).warning("Failed to drain Telegram updates: %s", exc)
 
+        if repo.is_scanner_paused(get_boot_id()):
+            logging.getLogger(__name__).info(
+                "Scanner is paused for current boot (/off); skipping collect and GPU scoring."
+            )
+            return RunSummary(paused=True)
+
         total, new_count = collect_jobs(
             config=config,
             repo=repo,
@@ -254,9 +260,10 @@ def status(
     last_li = repo.get_state("last_linkedin_ok_at") or "never"
     last_digest = repo.get_state("last_digest_date") or "never"
     power_state = "AC" if is_on_ac_power() else "Battery"
+    scanner_state = "Paused (/off)" if repo.is_scanner_paused(get_boot_id()) else "Active"
     console.print(
         f"Total jobs: {total_jobs} | Pending Stage 0: {pending_s0} | "
-        f"Pending scoring: {pending_score} | Power: {power_state} | "
+        f"Pending scoring: {pending_score} | Scanner: {scanner_state} | Power: {power_state} | "
         f"Last LinkedIn: {last_li} | Last digest: {last_digest}"
     )
 
