@@ -129,10 +129,19 @@ class NoFluffJobsConfig(BaseModel):
     max_detail_concurrency: int = 4
 
 
+class StaffAmConfig(BaseModel):
+    enabled: bool = False
+    remote_only: bool = True
+    allowed_categories: list[str] = Field(default_factory=list)
+    max_pages: int = 3
+    max_detail_concurrency: int = 4
+
+
 class SourcesConfig(BaseModel):
     linkedin: LinkedInSourceConfig = Field(default_factory=LinkedInSourceConfig)
     ats_boards: list[SourceBoardConfig] = Field(default_factory=list)
     nofluffjobs: NoFluffJobsConfig = Field(default_factory=NoFluffJobsConfig)
+    staff_am: StaffAmConfig = Field(default_factory=StaffAmConfig)
 
 
 class RubricWeights(BaseModel):

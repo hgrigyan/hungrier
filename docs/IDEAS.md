@@ -11,8 +11,8 @@ A running list of optional features, ML experiments, and infrastructure ideas di
   - CEE / Budapest transparent-salary tech board: `nofluffjobs.com`
   - Hungarian student co-op (*diakszovetkezet*) boards (e.g., Schonherz) and `Profession.hu`
   - Expanded curated Greenhouse, Lever, and Ashby company slugs in `config/sources.yaml`
-- **Evaluation:** **Highest ROI for landing interviews.** Increasing relevant entry-level and remote job supply has far more impact than squeezing a few extra points out of an LLM prompt.
-- **Status:** Planned (Track 3).
+- **Evaluation:** **Highest ROI for landing interviews.** SmartRecruiters + 13 curated entry-level ATS boards, `nofluffjobs.com`, and `staff.am` are now shipped; `profession.hu` was skipped due to Cloudflare 403 challenge.
+- **Status:** Done (Track 3 shipped in PRs #18-#20; Hungarian student co-op portals remain optional if an active endpoint is needed later).
 
 ---
 
