@@ -120,9 +120,19 @@ class SourceBoardConfig(BaseModel):
         return cleaned
 
 
+class NoFluffJobsConfig(BaseModel):
+    enabled: bool = False
+    region_prefix: str = "hu"
+    locations: list[str] = Field(default_factory=list)
+    categories: list[str] = Field(default_factory=list)
+    allowed_seniorities: list[str] = Field(default_factory=lambda: ["trainee", "junior", "mid"])
+    max_detail_concurrency: int = 4
+
+
 class SourcesConfig(BaseModel):
     linkedin: LinkedInSourceConfig = Field(default_factory=LinkedInSourceConfig)
     ats_boards: list[SourceBoardConfig] = Field(default_factory=list)
+    nofluffjobs: NoFluffJobsConfig = Field(default_factory=NoFluffJobsConfig)
 
 
 class RubricWeights(BaseModel):
