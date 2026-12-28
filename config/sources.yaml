@@ -161,3 +161,24 @@ nofluffjobs:
     - trainee
     - junior
     - mid
+
+staff_am:
+  enabled: true
+  remote_only: true
+  max_pages: 3
+  allowed_categories:
+    - software-development
+    - other-it
+    - quality-assurance
+    - data-science
+    - devops
+    - system-administration
+    - it-security
+    - network-administration
+    - database-development
+    - machine-learning
+    - web-development
+    - mobile-development
+    - game-development
+    - hardware-design
+    - it-support
