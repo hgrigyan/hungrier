@@ -494,3 +494,136 @@ async def test_ats_retries_transport_error_honors_429_cap_and_sets_user_agent(mo
     assert len(jobs) == 1
     assert 1.0 in sleeps
     assert 5.0 in sleeps
+
+
+@respx.mock
+async def test_smartrecruiters_filters_country_skips_known_and_out_of_scope_details(
+    tmp_path: Path,
+) -> None:
+    detail_calls: list[str] = []
+
+    respx.get(
+        "https://api.smartrecruiters.com/v1/companies/BoschGroup/postings",
+        params={"limit": "100", "offset": "0", "country": "hu"},
+    ).mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "totalFound": 3,
+                "content": [
+                    {
+                        "id": "sr-known",
+                        "name": "Already Saved Intern",
+                        "location": {
+                            "city": "Budapest",
+                            "country": "hu",
+                            "remote": False,
+                            "hybrid": True,
+                            "fullLocation": "Budapest, , Hungary",
+                        },
+                        "releasedDate": "2026-12-20T10:00:00Z",
+                    },
+                    {
+                        "id": "sr-outside",
+                        "name": "Factory Technician",
+                        "location": {
+                            "city": "Miskolc",
+                            "country": "hu",
+                            "remote": False,
+                            "hybrid": False,
+                            "fullLocation": "Miskolc, , Hungary",
+                        },
+                    },
+                    {
+                        "id": "sr-new",
+                        "name": "ML Engineering Intern",
+                        "location": {
+                            "city": "Budapest",
+                            "country": "hu",
+                            "remote": False,
+                            "hybrid": True,
+                            "fullLocation": "Budapest, , Hungary",
+                        },
+                        "releasedDate": "2026-12-27T09:00:00Z",
+                    },
+                ],
+            },
+        )
+    )
+
+    def _detail_handler(request: httpx.Request) -> httpx.Response:
+        detail_calls.append(str(request.url))
+        return httpx.Response(
+            200,
+            json={
+                "id": "sr-new",
+                "name": "ML Engineering Intern",
+                "postingUrl": "https://jobs.smartrecruiters.com/BoschGroup/sr-new",
+                "applyUrl": "https://jobs.smartrecruiters.com/BoschGroup/sr-new?oga=true",
+                "jobAd": {
+                    "sections": {
+                        "companyDescription": {"title": "Company", "text": "<p>Bosch</p>"},
+                        "jobDescription": {"title": "Role", "text": "<p>Build ML models.</p>"},
+                        "qualifications": {
+                            "title": "Requirements",
+                            "text": "<ul><li>Python</li><li>PyTorch</li></ul>",
+                        },
+                    }
+                },
+            },
+        )
+
+    respx.get("https://api.smartrecruiters.com/v1/companies/BoschGroup/postings/sr-new").mock(
+        side_effect=_detail_handler
+    )
+
+    with pytest.raises(ValueError):
+        SourceBoardConfig(
+            provider="smartrecruiters", slug="BoschGroup", company="Bosch", country="hungary"
+        )
+
+    board = SourceBoardConfig(
+        provider="smartrecruiters",
+        slug="BoschGroup",
+        company="Bosch Hungary",
+        region_hint="budapest",
+        country="HU",
+    )
+    assert board.country == "hu"
+
+    repo = JobRepository(tmp_path / "sr.db")
+    repo.init_schema()
+    repo.upsert_job(
+        RawJob(
+            source="smartrecruiters",
+            external_id="sr-known",
+            url="https://jobs.smartrecruiters.com/BoschGroup/sr-known",
+            apply_url="https://jobs.smartrecruiters.com/BoschGroup/sr-known",
+            title="Already Saved Intern",
+            company="Bosch Hungary",
+            location="Budapest, Hungary",
+            description="Existing role.",
+        )
+    )
+    known = {"smartrecruiters": repo.list_external_ids("smartrecruiters")}
+    assert known == {"smartrecruiters": {"sr-known"}}
+
+    async with httpx.AsyncClient() as client:
+        jobs = await fetch_all_ats_boards(
+            [board],
+            _sample_preferences(),
+            client=client,
+            known_external_ids_by_source=known,
+        )
+
+    assert len(jobs) == 1
+    assert len(detail_calls) == 1
+    job = jobs[0]
+    assert job.source == "smartrecruiters"
+    assert job.external_id == "sr-new"
+    assert job.location == "Budapest, Hungary"
+    assert job.workplace_type == "hybrid"
+    assert job.apply_url.endswith("?oga=true")
+    assert "Build ML models." in job.description
+    assert "PyTorch" in job.description
+    assert job.description.index("Build ML models.") < job.description.index("Bosch")

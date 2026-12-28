@@ -31,7 +31,7 @@ class JobStatus(StrEnum):
     BAD_MATCH = "bad_match"
 
 
-DIRECT_ATS_SOURCES = frozenset({"greenhouse", "lever", "lever_eu", "ashby"})
+DIRECT_ATS_SOURCES = frozenset({"greenhouse", "lever", "lever_eu", "ashby", "smartrecruiters"})
 MIN_DESCRIPTION_CHARS = 40
 
 

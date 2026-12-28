@@ -93,10 +93,11 @@ class LinkedInSourceConfig(BaseModel):
 
 
 class SourceBoardConfig(BaseModel):
-    provider: Literal["greenhouse", "lever", "lever_eu", "ashby"]
+    provider: Literal["greenhouse", "lever", "lever_eu", "ashby", "smartrecruiters"]
     slug: str
     company: str
     region_hint: str = "remote"
+    country: str | None = None
 
     @field_validator("slug")
     @classmethod
@@ -104,6 +105,18 @@ class SourceBoardConfig(BaseModel):
         cleaned = value.strip()
         if not cleaned or not _SLUG_RE.match(cleaned) or ".." in cleaned:
             raise ValueError(f"Invalid ATS board slug: {value!r}")
+        return cleaned
+
+    @field_validator("country")
+    @classmethod
+    def validate_country(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip().lower()
+        if not cleaned:
+            return None
+        if len(cleaned) != 2 or not cleaned.isalpha():
+            raise ValueError(f"Invalid 2-letter ISO country code: {value!r}")
         return cleaned
 
 

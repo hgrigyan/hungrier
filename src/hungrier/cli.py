@@ -103,8 +103,19 @@ def collect_jobs(
 ) -> tuple[int, int]:
     raw_jobs = []
     if include_ats and config.sources.ats_boards:
+        known_by_source = {
+            provider: repo.list_external_ids(provider)
+            for provider in {board.provider for board in config.sources.ats_boards}
+            if provider == "smartrecruiters"
+        }
         raw_jobs.extend(
-            asyncio.run(fetch_all_ats_boards(config.sources.ats_boards, config.profile.preferences))
+            asyncio.run(
+                fetch_all_ats_boards(
+                    config.sources.ats_boards,
+                    config.profile.preferences,
+                    known_external_ids_by_source=known_by_source,
+                )
+            )
         )
     if include_linkedin and config.sources.linkedin.queries:
         li_collector = LinkedInCollector(
