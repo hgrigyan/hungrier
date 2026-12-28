@@ -16,6 +16,7 @@ from rich.table import Table
 
 from hungrier.collectors.ats import fetch_all_ats_boards
 from hungrier.collectors.linkedin import LinkedInCollector
+from hungrier.collectors.nofluffjobs import NoFluffJobsCollector
 from hungrier.config import AppConfig, load_config
 from hungrier.models import JobRecord, JobTier, RawJob, RunSummary
 from hungrier.notify.bot import TelegramBotHandler
@@ -99,6 +100,7 @@ def collect_jobs(
     repo: JobRepository,
     include_linkedin: bool = True,
     include_ats: bool = True,
+    include_nofluffjobs: bool = True,
     linkedin_limit: int | None = None,
 ) -> tuple[int, int]:
     raw_jobs = []
@@ -117,6 +119,13 @@ def collect_jobs(
                 )
             )
         )
+    if include_nofluffjobs and config.sources.nofluffjobs.enabled:
+        nfj = NoFluffJobsCollector(
+            config=config.sources.nofluffjobs,
+            preferences=config.profile.preferences,
+            known_external_ids=repo.list_external_ids("nofluffjobs"),
+        )
+        raw_jobs.extend(asyncio.run(nfj.fetch()))
     if include_linkedin and config.sources.linkedin.queries:
         li_collector = LinkedInCollector(
             config=config.sources.linkedin,
@@ -177,6 +186,7 @@ def run_cycle(
     no_notify: bool = False,
     skip_linkedin: bool = False,
     skip_ats: bool = False,
+    skip_nofluffjobs: bool = False,
     linkedin_limit: int | None = None,
     drain_telegram: bool = True,
 ) -> RunSummary:
@@ -213,6 +223,7 @@ def run_cycle(
             repo=repo,
             include_linkedin=not skip_linkedin,
             include_ats=not skip_ats,
+            include_nofluffjobs=not skip_nofluffjobs,
             linkedin_limit=linkedin_limit,
         )
         pipeline = ScoringPipeline(
@@ -284,6 +295,7 @@ def collect(
     config_dir: Annotated[Path, typer.Option(help="Path to config directory.")] = Path("config"),
     skip_linkedin: Annotated[bool, typer.Option(help="Skip LinkedIn guest search.")] = False,
     skip_ats: Annotated[bool, typer.Option(help="Skip Greenhouse/Lever/Ashby boards.")] = False,
+    skip_nofluffjobs: Annotated[bool, typer.Option(help="Skip NoFluffJobs board.")] = False,
     limit: Annotated[
         int | None, typer.Option(help="Override results_wanted per LinkedIn query.")
     ] = None,
@@ -299,6 +311,7 @@ def collect(
         repo=repo,
         include_linkedin=not skip_linkedin,
         include_ats=not skip_ats,
+        include_nofluffjobs=not skip_nofluffjobs,
         linkedin_limit=limit,
     )
     console.print(f"Collected {total} in-scope listings ({new_count} new saved to SQLite).")

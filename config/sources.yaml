@@ -141,3 +141,23 @@ ats_boards:
     slug: cohere
     company: Cohere
     region_hint: remote
+
+nofluffjobs:
+  enabled: true
+  region_prefix: hu
+  locations:
+    - budapest
+    - tavmunka
+  categories:
+    - artificial-intelligence
+    - backend
+    - data
+    - devops
+    - testing
+    - embedded
+    - security
+    - fullstack
+  allowed_seniorities:
+    - trainee
+    - junior
+    - mid
