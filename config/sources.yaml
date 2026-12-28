@@ -88,3 +88,56 @@ ats_boards:
     slug: render
     company: Render
     region_hint: remote
+  - provider: smartrecruiters
+    slug: BoschGroup
+    company: Bosch Hungary
+    region_hint: budapest
+    country: hu
+  - provider: lever
+    slug: veeva
+    company: Veeva
+    region_hint: budapest
+  - provider: greenhouse
+    slug: worldquant
+    company: WorldQuant
+    region_hint: budapest
+  - provider: greenhouse
+    slug: wolt
+    company: Wolt
+    region_hint: budapest
+  - provider: ashby
+    slug: instructure
+    company: Instructure
+    region_hint: budapest
+  - provider: lever_eu
+    slug: supercharge
+    company: Supercharge
+    region_hint: budapest
+  - provider: greenhouse
+    slug: diligent
+    company: Diligent
+    region_hint: budapest
+  - provider: greenhouse
+    slug: lastpass
+    company: LastPass
+    region_hint: budapest
+  - provider: ashby
+    slug: servicetitan
+    company: ServiceTitan
+    region_hint: armenia
+  - provider: lever
+    slug: disqo
+    company: DISQO
+    region_hint: armenia
+  - provider: greenhouse
+    slug: jetbrains
+    company: JetBrains
+    region_hint: armenia
+  - provider: greenhouse
+    slug: stripe
+    company: Stripe
+    region_hint: remote
+  - provider: ashby
+    slug: cohere
+    company: Cohere
+    region_hint: remote

@@ -1,12 +1,12 @@
 # hungrier
 
-A 100% local job finder and per-job CV tailor that pulls listings from LinkedIn public guest search and company ATS APIs (Greenhouse, Lever, Ashby), ranks them with multilingual embeddings and a local Ollama rubric judge, learns from your Telegram taps, and generates 1-page tailored PDF resumes on demand.
+A 100% local job finder and per-job CV tailor that pulls listings from LinkedIn public guest search and company ATS APIs (Greenhouse, Lever, Ashby, SmartRecruiters), ranks them with multilingual embeddings and a local Ollama rubric judge, learns from your Telegram taps, and generates 1-page tailored PDF resumes on demand.
 
 No external AI API keys. No logged-in LinkedIn automation. No auto-submit.
 
 ## How it works
 
-1. **Collect (`collectors`):** Pulls fresh listings from LinkedIn guest search (`python-jobspy`) and public Greenhouse, Lever, and Ashby JSON feeds, then deduplicates into SQLite (`storage`) while upgrading duplicate LinkedIn postings to direct ATS apply links.
+1. **Collect (`collectors`):** Pulls fresh listings from LinkedIn guest search (`python-jobspy`) and public Greenhouse, Lever, Ashby, and SmartRecruiters JSON feeds, then deduplicates into SQLite (`storage`) while upgrading duplicate LinkedIn postings to direct ATS apply links.
 2. **Stage 0 Rules (`scoring/stage0.py`):** Filters out senior/executive titles, blacklisted companies, and tiny or empty descriptions.
 3. **Stage 1 Embeddings (`scoring/embeddings.py`):** Scores head+tail job text locally on CPU with `BAAI/bge-m3` (supports English, Russian, Armenian, Hungarian, and more) against positive and negative role anchors.
 4. **Stage 2 Local LLM Judge (`scoring/llm_judge.py`):** Runs `gemma4:e4b` in Ollama with a strict causal Pydantic JSON schema, prompt-injection delimiters, and bounded Top-K few-shot feedback (`scoring/feedback.py`, at most 3 Denied + 2 Applied past roles). Python computes the calibrated 0-100% score and enforces deterministic guardrails (work authorization, blocked mandatory languages, non-programming roles, broad-remote caps).
@@ -62,7 +62,7 @@ No external AI API keys. No logged-in LinkedIn automation. No auto-submit.
 
 Each subsystem lives in its own package under `src/hungrier/`:
 
-- `collectors`: LinkedIn guest search (`python-jobspy`) and async Greenhouse/Lever/Ashby JSON clients with strict location pre-filtering.
+- `collectors`: LinkedIn guest search (`python-jobspy`) and async Greenhouse/Lever/Ashby/SmartRecruiters JSON clients with strict location pre-filtering.
 - `scoring`: Stage 0 rules, Stage 1 `BAAI/bge-m3` embeddings, Stage 2 Ollama rubric judge, bounded Top-K feedback retrieval, and battery-aware pipeline orchestration.
 - `tailor`: Master Bank schema, Hybrid ATS scorer with SHA-256 base CV cache, grounded Ollama tailor + prose validator, `docxtpl`/Word/LibreOffice PDF renderer, and 2-day retention cleanup.
 - `storage`: SQLite WAL repository (`jobs`, `app_state`, `tailored_resumes`, `telegram_messages`).

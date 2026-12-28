@@ -375,6 +375,14 @@ class JobRepository:
             ).fetchall()
         return [self._row_to_record(row) for row in [*denied_rows, *applied_rows]]
 
+    def list_external_ids(self, source: str) -> set[str]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT external_id FROM jobs WHERE source = ?",
+                (source,),
+            ).fetchall()
+        return {str(row["external_id"]) for row in rows}
+
     def list_pending_stage0(self) -> list[JobRecord]:
         with self._connect() as conn:
             rows = conn.execute(
